@@ -59,17 +59,18 @@ def remember(user_id, farmer_words: str, day: date):
         )
 
 
-def correct(user_id, topic: str, old_fact: str, farmer_words: str, day: date) -> bool:
-    """Replace an outdated fact with the farmer's new words. False when no stored fact clearly matches."""
+def correct(user_id, old_fact: str, farmer_words: str, day: date) -> bool:
+    """Retire an outdated fact in favour of the farmer's new words. False when no stored fact clearly matches.
+
+    Geniffy dates a correction by the real day, so also remember() the same words to give them their own date.
+    """
     with _logged("search"):
         found = space_for(user_id).search(old_fact, limit=5)
     best = max(found, key=lambda m: _similarity(m.text, old_fact), default=None)
     if best is None or _similarity(best.text, old_fact) < 0.6:
         return False
     with _logged("correct"):
-        # The topic keeps names readable: "স্বর্ণ" alone means gold, but here it is a rice variety.
-        space_for(user_id).memories.correct(
-            best.id, _dated(f"Farmer's update about the {topic} on their farm: {farmer_words}", day))
+        space_for(user_id).memories.correct(best.id, _dated(farmer_words, day))
     return True
 
 

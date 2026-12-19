@@ -1,0 +1,58 @@
+{
+  "note": "Doses and waiting days are the CIB&RC label claims for rice. NOT yet reviewed by an agronomist. null means the source does not state it. Per-litre doses are the label's amount per hectare divided by its water volume, except where the ICAR source states them.",
+  "treatments": [
+    {
+      "id": "brown_spot",
+      "disease_en": "Paddy brown spot",
+      "disease_bn": "বাদামি দাগ রোগ",
+      "signs_en": "Small round or oval brown spots like sesame seeds, often with a grey centre and yellow halo.",
+      "use_when_en": "Several spots per leaf and spreading; not for a few old spots.",
+      "product": "Azoxystrobin 16.7% + Tricyclazole 33.3% SC",
+      "product_bn": "অ্যাজক্সিস্ট্রবিন আর ট্রাইসাইক্লাজোল মেশানো ওষুধ",
+      "dose": "500 ml/ha in 500 L water (1 ml per litre)",
+      "interval_days": null,
+      "pre_harvest_days": 24,
+      "spoken_bn": "এটা বাদামি দাগ রোগ মনে হচ্ছে। অ্যাজক্সিস্ট্রবিন ষোলো দশমিক সাত আর ট্রাইসাইক্লাজোল তেত্রিশ দশমিক তিন শতাংশ এস সি মেশানো ওষুধ, প্রতি লিটার জলে এক মিলিলিটার, একরে দুশো লিটার জলে গুলে একবার স্প্রে করুন। ধান কাটার আগের চব্বিশ দিনের মধ্যে দেবেন না।",
+      "safety_bn": "দস্তানা আর মুখোশ পরুন, বৃষ্টির আগে বা জোর হাওয়ায় স্প্রে করবেন না, আর প্যাকেটের লেখা মেনে চলুন।",
+      "source": "CIB&RC / PPQS, Major Uses of Pesticides: Fungicides, 31.03.2024",
+      "source_url": "https://ppqs.gov.in/sites/default/files/fungicides_31.03.2024.pdf",
+      "source_quote": "Rice | Sheath blight, Blast, Brown spot | 83.5 + 166.5 | 500 | 500 | 24"
+    },
+    {
+      "id": "blast",
+      "disease_en": "Paddy blast",
+      "disease_bn": "ঝলসা রোগ",
+      "signs_en": "Spindle or eye-shaped spots with pointed ends, grey centre and brown edge; or a rotting panicle neck.",
+      "use_when_en": "At the first clear symptoms.",
+      "product": "Tebuconazole 50% + Trifloxystrobin 25% WG",
+      "product_bn": "টেবুকোনাজোল আর ট্রাইফ্লক্সিস্ট্রবিন মেশানো ওষুধ",
+      "dose": "200 g/ha in 500 L water (0.4 g per litre; 80 g per acre in 200 L)",
+      "interval_days": 10,
+      "pre_harvest_days": 21,
+      "spoken_bn": "এটা ঝলসা রোগ মনে হচ্ছে। টেবুকোনাজোল পঞ্চাশ আর ট্রাইফ্লক্সিস্ট্রবিন পঁচিশ শতাংশ ডব্লিউ জি মেশানো ওষুধ, একরে আশি গ্রাম, দুশো লিটার জলে গুলে স্প্রে করুন। ধান কাটার আগের একুশ দিনের মধ্যে দেবেন না।",
+      "safety_bn": "দস্তানা আর মুখোশ পরুন, বৃষ্টির আগে বা জোর হাওয়ায় স্প্রে করবেন না, আর প্যাকেটের লেখা মেনে চলুন।",
+      "source": "CIB&RC / PPQS label list, 31.03.2024; repeat after 7-10 days from ICAR-CRRI advisories (the longer gap is used)",
+      "source_url": "https://ppqs.gov.in/sites/default/files/fungicides_31.03.2024.pdf",
+      "source_quote": "Rice (Paddy) | Sheath blight, Leaf, Neck Blast, Glume discoloration (dirty panicle) | 100 + 50 | 200 | 375-500 | 21",
+      "interval_source_url": "https://icar-crri.in/wp-content/uploads/2026/08/AAS_August-_2026_I_English.pdf"
+    },
+    {
+      "id": "sheath_blight",
+      "disease_en": "Paddy sheath blight",
+      "disease_bn": "খোল ধসা রোগ",
+      "signs_en": "Grey-green oval or snake-skin patches on the leaf sheath near the water line, moving upward.",
+      "use_when_en": "When symptoms appear on one or two tillers.",
+      "product": "Propiconazole 25% EC",
+      "product_bn": "প্রপিকোনাজোল",
+      "dose": "500 ml/ha (200 ml per acre in 200 L water, 1 ml per litre)",
+      "interval_days": 10,
+      "pre_harvest_days": 30,
+      "spoken_bn": "এটা খোল ধসা রোগ মনে হচ্ছে। প্রপিকোনাজোল পঁচিশ শতাংশ ই সি, একরে দুশো মিলিলিটার, দুশো লিটার জলে গুলে স্প্রে করুন। ধান কাটার আগের তিরিশ দিনের মধ্যে দেবেন না।",
+      "safety_bn": "দস্তানা আর মুখোশ পরুন, বৃষ্টির আগে বা জোর হাওয়ায় স্প্রে করবেন না, পুকুরে ওষুধ ফেলবেন না, আর প্যাকেটের লেখা মেনে চলুন।",
+      "source": "CIB&RC / PPQS label list, 31.03.2024 (500 ml/ha, 30 days); water volume and 7-10 day repeat from ICAR-CRRI (the longer gap is used). The label list gives 750 L/ha of water.",
+      "source_url": "https://ppqs.gov.in/sites/default/files/fungicides_31.03.2024.pdf",
+      "source_quote": "Rice (Paddy) | Sheath blight | 125gm | 500gm | 750 | 30",
+      "interval_source_url": "https://icar-crri.in/wp-content/uploads/2025/09/AAS_-Oct_I_-Eng_2025.pdf"
+    }
+  ]
+}
