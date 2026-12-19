@@ -1,0 +1,83 @@
+# Chashir Khata (চাষির খাতা)
+
+A farm diary that farmers in Bengal can talk to. Send a Bengali voice note to
+[@chashir_khata_bot](https://t.me/chashir_khata_bot). It remembers your plots, crops, sprays and damage, and answers by
+voice with one next step and the date to do it.
+
+Studio1 Buildathon 2026, PS-04 Climate-Resilient Farm Advisory, Path 1. Memory by [Geniffy](https://docs.geniffy.com).
+
+**Who it helps:** small farmers, and the extension workers who advise them.
+**What was broken:** advice ignored the farmer's own field, and nobody remembered what was sprayed or which plot was hit.
+**What memory changes:** ten days after a spray, the farmer only says "no new spots". The bot already knows the plot,
+the crop and the spray, judges the result, and gives the next step.
+
+## How one turn works
+
+```
+voice note (OGG/Opus) -> ffmpeg -> Sarvam speech to text (or typed Bengali)
+  -> Geniffy briefing(cue=farmer's words)
+  -> Gemini JSON, checked by code -> Sarvam text to speech -> 24 kbps voice note + one line of text
+  -> Geniffy saves the farmer's words (never the bot's reply)
+```
+
+## Where Geniffy is used
+
+All Geniffy code is in [memory.py](memory.py). Each farmer has their own space, `user_<telegram_user_id>`.
+
+| Function | Geniffy call | Used when |
+|---|---|---|
+| `space_for` | `client.space()` | every call, so farmers never mix |
+| `recall` | `briefing(cue=...)` | before every answer, in [bot.py](bot.py) `heard` |
+| `remember` | `memories.add(messages=..., said_at=...)` | after every answer, the farmer's words only |
+| `correct` | `search()` then `memories.correct()` | the farmer's crop, plot or season changed; the new words are also saved with their date |
+| `context` | `context()` | `/memory` |
+| `forget` | `forget_space()` | `/forget`, after a confirmation |
+
+The briefing goes into the prompt inside `<memory>` tags, as notes and not instructions: [advisor.py](advisor.py) `_prompt`.
+Geniffy errors are logged with their X-Request-ID.
+
+## Run it
+
+Needs Python 3.11+ and ffmpeg.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env      # then fill in the four keys
+.venv/bin/python bot.py
+```
+
+It uses long polling, so it needs no public URL. Run only one copy at a time.
+
+## Demo (about 3 minutes)
+
+1. `/start`, then tap **হ্যাঁ, রাজি**.
+2. `/date 2026-09-10`. Say: "আমার নদীর ধারের দুই বিঘা জমিতে স্বর্ণ ধান। পাতায় ছোট গোল তিলের মতো বাদামি দাগ, মাঝখানটা ধূসর, চারপাশে হলুদ।"
+   The bot advises a spray.
+3. Say which product you sprayed today. **Save** is done; give Geniffy up to a minute to learn it.
+4. Stop and restart the bot. `/date 2026-09-20`. This is the **return**, ten days later.
+5. Say: "নতুন পাতায় আর দাগ নেই। এবার কী করব?" The bot **retrieves** the spray and **continues** with the next step.
+6. `/memory` shows what it knows. `/forget` erases it.
+
+## Commands
+
+`/start` consent · `/memory` what it remembers · `/forget` erase everything · `/date YYYY-MM-DD` demo clock (`/date off` for the real date)
+
+## Safety
+
+- Nothing is processed or stored before the farmer agrees. Use synthetic farmers only.
+- Gemini cannot write a dose. It picks an entry in [agronomy.json](agronomy.json) and code adds the product, dose and
+  safety. Answers that name a chemical or an amount are refused, and so is a spray too soon after the last one or too close to harvest.
+- Each entry links its source. **An agronomist has not reviewed them yet, so this is a demo and not field advice.**
+- There is no weather feed. The bot reacts to a cyclone warning the farmer mentions and never claims a forecast.
+- If speech fails, the answer is sent as text. If memory fails, no spray is advised.
+
+## Tests
+
+```bash
+.venv/bin/pytest -m "not live"   # offline
+.venv/bin/pytest -s              # also the real APIs, with synthetic farmers that are erased afterwards
+```
+
+[tests/test_memory.py](tests/test_memory.py) is the brief's test: write, wait, find it in the briefing, erase.
+[tests/test_journey.py](tests/test_journey.py) runs the ten-day story.
