@@ -1,0 +1,94 @@
+"""The only file that talks to Geniffy. One space per farmer: user_<telegram_user_id>."""
+import logging
+from contextlib import contextmanager
+from datetime import date, datetime
+from difflib import SequenceMatcher
+from functools import lru_cache
+from zoneinfo import ZoneInfo
+
+from geniffy import Geniffy, GeniffyError, NotFoundError
+
+log = logging.getLogger("memory")
+
+NOTHING_KNOWN = "Nothing is known about this user yet."
+INDIA = "Asia/Kolkata"
+OVERVIEW = "What are this farmer's plots, crops, sowing dates, sprays, disease and storm damage?"
+
+
+@lru_cache(maxsize=1)
+def _client() -> Geniffy:
+    return Geniffy(timeout=20)  # reads GENIFFY_API_KEY; one shared client per process
+
+
+@contextmanager
+def _logged(action: str):
+    """Log every Geniffy failure with its X-Request-ID, then let the caller decide what to do."""
+    try:
+        yield
+    except GeniffyError as e:
+        log.error("geniffy %s failed: %s status=%s X-Request-ID=%s",
+                  action, type(e).__name__, e.status, e.request_id)
+        raise
+
+
+def _space_name(user_id) -> str:
+    return f"user_{user_id}"
+
+
+def space_for(user_id):
+    return _client().space(_space_name(user_id))
+
+
+def recall(user_id, cue: str) -> str:
+    with _logged("briefing"):
+        return space_for(user_id).briefing(cue=cue) or NOTHING_KNOWN
+
+
+def _dated(text: str, day: date) -> str:
+    return f"[{day.isoformat()}] {text}"
+
+
+def remember(user_id, farmer_words: str, day: date):
+    """Save what the farmer said, dated by the demo clock. Never pass a model reply here."""
+    today = datetime.now(ZoneInfo(INDIA)).date()
+    with _logged("add"):
+        return space_for(user_id).memories.add(
+            messages=[{"role": "user", "content": _dated(farmer_words, day)}],
+            said_at=day if day < today else None,  # Geniffy refuses dates in the future
+            timezone=INDIA,
+        )
+
+
+def correct(user_id, topic: str, old_fact: str, farmer_words: str, day: date) -> bool:
+    """Replace an outdated fact with the farmer's new words. False when no stored fact clearly matches."""
+    with _logged("search"):
+        found = space_for(user_id).search(old_fact, limit=5)
+    best = max(found, key=lambda m: _similarity(m.text, old_fact), default=None)
+    if best is None or _similarity(best.text, old_fact) < 0.6:
+        return False
+    with _logged("correct"):
+        # The topic keeps names readable: "স্বর্ণ" alone means gold, but here it is a rice variety.
+        space_for(user_id).memories.correct(
+            best.id, _dated(f"Farmer's update about the {topic} on their farm: {farmer_words}", day))
+    return True
+
+
+def _similarity(a: str, b: str) -> float:
+    a, b = a.casefold().strip(), b.casefold().strip()
+    if a and a in b:
+        return 1.0
+    return SequenceMatcher(None, a, b).ratio()
+
+
+def context(user_id, question: str = OVERVIEW) -> str:
+    with _logged("context"):
+        return space_for(user_id).context(question, with_sources=False)
+
+
+def forget(user_id) -> None:
+    """Erase the farmer's whole space. It is fine if nothing was ever saved."""
+    with _logged("forget_space"):
+        try:
+            _client().forget_space(_space_name(user_id))
+        except NotFoundError:
+            pass
