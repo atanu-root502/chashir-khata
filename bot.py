@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from geniffy import GeniffyError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
-from telegram.error import TelegramError
+from telegram.error import NetworkError, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 import advisor
@@ -36,6 +36,7 @@ NOT_HEARD = "কথাটা বুঝতে পারলাম না। আব
 NOT_SAVED = "⚠️ এই কথাটা খাতায় লেখা গেল না। একটু পরে আবার বলুন।"
 PHOTO_TOO_BIG = "ছবিটা খুব বড়। ১০ এমবি-র কম মাপের ছবি পাঠান।"
 PHOTO_UNREADABLE = "ছবিটা খুলতে পারলাম না। ফাইল না দিয়ে সাধারণ ছবি হিসেবে আবার পাঠান।"
+NETWORK_PROBLEM = "নেটওয়ার্ক সমস্যা, আবার পাঠান"
 PLEASE_WAIT = "একটু অপেক্ষা করুন…"
 TRY_LATER = "খাতা এখন খোলা যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।"
 FORGET_ASK = "আপনার সব কথা চিরকালের মতো মুছে যাবে। মুছে দেব?"
@@ -192,12 +193,26 @@ async def _photo(message) -> bytes | None:
     if (file.file_size or 0) > photo.MAX_BYTES:
         await message.reply_text(PHOTO_TOO_BIG)
         return None
+    image = await _download(message, file)
+    if image is None:
+        return None
     try:
-        return await photo.shrink(bytes(await (await file.get_file()).download_as_bytearray()))
+        return await photo.shrink(image)
     except photo.PhotoError as e:
         log.error("photo unreadable: %s", e)
         await message.reply_text(PHOTO_UNREADABLE)
         return None
+
+
+async def _download(message, file) -> bytes | None:
+    """Fetch a voice note or photo, trying twice. If the network fails both times, ask the farmer to send it again."""
+    for last_try in (False, True):
+        try:
+            return bytes(await (await file.get_file()).download_as_bytearray())
+        except NetworkError as e:  # TimedOut is one of these
+            log.warning("telegram download failed: %s%s", type(e).__name__, "" if last_try else ", retrying once")
+    await message.reply_text(NETWORK_PROBLEM)
+    return None
 
 
 async def _words(message) -> str | None:
@@ -206,8 +221,10 @@ async def _words(message) -> str | None:
     if message.voice.duration > speech.MAX_SECONDS:
         await message.reply_text(TOO_LONG)
         return None
+    ogg = await _download(message, message.voice)
+    if ogg is None:
+        return None
     try:
-        ogg = bytes(await (await message.voice.get_file()).download_as_bytearray())
         words = await speech.transcribe(ogg)
     except speech.SpeechError as e:
         log.error("speech to text failed: %s", e)
@@ -264,7 +281,11 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its INFO lines hold the bot token in URLs
 
-    app = Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).concurrent_updates(True).build()
+    app = (Application.builder().token(os.environ["TELEGRAM_BOT_TOKEN"]).concurrent_updates(True)
+           # Generous limits for slow networks. media_write_timeout is the write limit for sending voice notes.
+           .connect_timeout(20).read_timeout(30).write_timeout(30).media_write_timeout(30).pool_timeout(10)
+           .get_updates_connect_timeout(20).get_updates_read_timeout(30).get_updates_write_timeout(30)
+           .get_updates_pool_timeout(10).build())
     private = filters.ChatType.PRIVATE  # never in groups: one farmer, one space
     app.add_handler(CommandHandler("start", start, private))
     app.add_handler(CommandHandler("memory", show_memory, private))

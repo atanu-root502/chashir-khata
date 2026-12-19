@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from geniffy import GeniffyError
-from telegram.error import TimedOut
+from telegram.error import NetworkError, TimedOut
 
 import advisor
 import bot
@@ -109,6 +109,44 @@ def test_farmer_is_asked_to_wait_once_while_gemini_is_retried(world, monkeypatch
 
 def test_a_failed_wait_message_does_not_lose_the_answer():
     asyncio.run(bot._please_wait(SimpleNamespace(reply_text=AsyncMock(side_effect=TimedOut())))())
+
+
+def incoming(kind, get_file):
+    file = SimpleNamespace(duration=5, file_size=1000, get_file=get_file)
+    m = message(text=None, voice=file if kind == "voice" else None)
+    m.photo, m.document, m.caption = ((file,) if kind == "photo" else ()), None, None
+    handler = bot.heard if kind == "voice" else bot.seen
+    asyncio.run(handler(SimpleNamespace(message=m, effective_user=SimpleNamespace(id=USER)), None))
+    return m
+
+
+@pytest.fixture
+def understood(monkeypatch):
+    monkeypatch.setattr(bot.speech, "transcribe", AsyncMock(return_value=WORDS))
+    monkeypatch.setattr(bot.photo, "shrink", AsyncMock(return_value=b"jpeg"))
+    monkeypatch.setattr(bot.photo, "look", AsyncMock(return_value=None))
+
+
+@pytest.mark.parametrize("kind", ["voice", "photo"])
+@pytest.mark.parametrize("stage", ["get_file", "download"])
+def test_a_failed_download_is_retried_once(world, understood, kind, stage):
+    press("consent:yes")
+    good = SimpleNamespace(download_as_bytearray=AsyncMock(return_value=bytearray(b"data")))
+    bad = SimpleNamespace(download_as_bytearray=AsyncMock(side_effect=NetworkError("lost")))
+    get_file = AsyncMock(side_effect=[TimedOut() if stage == "get_file" else bad, good])
+    m = incoming(kind, get_file)
+    assert get_file.await_count == 2
+    m.reply_voice.assert_awaited_once()
+
+
+@pytest.mark.parametrize("kind", ["voice", "photo"])
+def test_farmer_is_told_when_the_download_fails_twice(world, understood, kind):
+    press("consent:yes")
+    get_file = AsyncMock(side_effect=TimedOut())
+    m = incoming(kind, get_file)
+    assert get_file.await_count == 2
+    m.reply_text.assert_awaited_once_with("নেটওয়ার্ক সমস্যা, আবার পাঠান")
+    assert world.calls == []
 
 
 def test_long_voice_notes_are_refused_politely(world):
