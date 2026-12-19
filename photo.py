@@ -100,7 +100,7 @@ async def look(jpeg: bytes, caption: str, memory: str, today: date) -> Sighting 
 async def _look_once(jpeg: bytes, caption: str, memory: str, today: date) -> Sighting | None:
     content = [{"type": "text", "text": f"Farmer's caption: {caption or '(none)'}"},
                {"type": "image", "mime_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}]
-    for model, thinking, seconds in advisor.ATTEMPTS:
+    for model, thinking, seconds in advisor.attempts():
         try:
             return judge(await advisor._gemini(model, thinking, seconds, _prompt(memory, today), content, SCHEMA))
         except (advisor.AdvisorError, advisor.BadAnswer) as e:
