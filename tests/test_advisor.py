@@ -48,6 +48,44 @@ def test_dose_comes_word_for_word_from_agronomy_json():
     assert advisor.TREATMENTS[ANY]["spoken_bn"] in spoken and advisor.TREATMENTS[ANY]["safety_bn"] in spoken
 
 
+@pytest.mark.parametrize("treatment, plot, water, product", [
+    ("brown_spot", {"acre": 1}, 200, 200),
+    ("brown_spot", {"bigha": 2}, 130, 130),
+    ("brown_spot", {"bigha": 1}, 65, 65),
+    ("brown_spot", {"katha": 20}, 65, 65),  # 20 katha is 1 bigha
+    ("brown_spot", {"bigha": 2, "katha": 10}, 160, 160),
+    ("sheath_blight", {"katha": 5}, 16, 16),
+    ("blast", {"bigha": 2}, 130, 52),
+    ("blast", {"katha": 1}, 3, 1.2),
+])
+def test_dose_for_the_farmers_plot(treatment, plot, water, product):
+    assert advisor.amounts(advisor.TREATMENTS[treatment], plot) == (water, product)
+
+
+def test_reply_gives_the_plot_dose_as_well_as_the_per_acre_dose():
+    spoken = advisor.check(GOOD | {"treatment_id": "blast", "plot_bigha": 2, "plot_katha": 0}, TODAY).spoken(TODAY)
+    assert "একরে আশি গ্রাম" in spoken
+    assert "আপনার ২ বিঘা জমির জন্য লাগবে প্রায় ১৩০ লিটার জল আর ৫২ গ্রাম ওষুধ।" in spoken
+
+
+def test_reply_asks_for_the_plot_size_when_unknown():
+    spoken = advisor.check(GOOD | {"treatment_id": "blast"}, TODAY).spoken(TODAY)
+    assert "একরে আশি গ্রাম" in spoken and "জমিটা কত বিঘা" in spoken and "জমির জন্য লাগবে" not in spoken
+
+
+@pytest.mark.parametrize("size", [{"plot_bigha": -1}, {"plot_acre": 5000}, {"plot_katha": "many"},
+                                  {"plot_acre": float("nan")}])
+def test_unbelievable_plot_sizes_are_refused(size):
+    with pytest.raises(advisor.BadAnswer):
+        advisor.check(GOOD | size, TODAY)
+
+
+def test_per_acre_numbers_match_the_label_dose():
+    per_ha = {"brown_spot": 500, "blast": 200, "sheath_blight": 500}  # product per hectare on the label
+    for key, t in advisor.TREATMENTS.items():
+        assert t["per_acre"]["product"] == pytest.approx(per_ha[key] / 2.471, rel=0.02)
+
+
 def test_every_treatment_has_a_source():
     for t in advisor.TREATMENTS.values():
         assert t["source_url"].startswith("http") and t["source_quote"] and t["product"] and t["dose"]

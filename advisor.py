@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -21,6 +21,9 @@ URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 ATTEMPTS = (("gemini-3.5-flash-lite", "high", 12), ("gemini-3.8-flash", "low", 12), ("gemini-3.5-flash-lite", "high", 12))
 TREATMENTS = {t["id"]: t for t in json.loads(Path(__file__).with_name("agronomy.json").read_text("utf-8"))["treatments"]}
 MAX_DAYS_AHEAD = 60
+ACRES = {"acre": 1, "bigha": 0.33, "katha": 0.33 / 20}  # West Bengal measures
+UNITS_BN = {"acre": "একর", "bigha": "বিঘা", "katha": "কাঠা"}
+MAX_ACRES = 100
 
 SCHEMA = {
     "type": "object",
@@ -31,11 +34,14 @@ SCHEMA = {
         "treatment_id": {"type": "string", "enum": ["none", *TREATMENTS]},
         "last_spray_date": {"type": "string", "description": "Latest spray the farmer reported, YYYY-MM-DD, or empty."},
         "harvest_date": {"type": "string", "description": "Expected harvest, YYYY-MM-DD, if the farmer gave it. Else empty."},
+        "plot_acre": {"type": "number", "description": "Acres in the size of the plot being treated, else 0."},
+        "plot_bigha": {"type": "number", "description": "Bighas in the size of the plot being treated, else 0."},
+        "plot_katha": {"type": "number", "description": "Kathas in the size of the plot being treated, else 0."},
         "changed": {"type": "string", "enum": ["none", "crop", "plot", "season"]},
         "old_fact": {"type": "string", "description": "The outdated fact copied exactly from memory, or empty."},
     },
     "required": ["advice", "next_step", "when", "treatment_id", "last_spray_date", "harvest_date",
-                 "changed", "old_fact"],
+                 "plot_acre", "plot_bigha", "plot_katha", "changed", "old_fact"],
 }
 
 # Any measured amount or chemical name in Gemini's own words is refused. A unit counts only after a number,
@@ -65,11 +71,12 @@ class Answer:
     treatment: dict | None = None
     changed: str = "none"
     old_fact: str = ""
+    plot: dict = field(default_factory=dict)  # the size as the farmer gave it, such as {"bigha": 2, "katha": 5}
 
     def spoken(self, today: date) -> str:
         parts = [self.advice]
         if self.treatment:
-            parts += [self.treatment["spoken_bn"], self.treatment["safety_bn"]]
+            parts += [self.treatment["spoken_bn"], plot_dose(self.treatment, self.plot), self.treatment["safety_bn"]]
         parts.append(f"পরের কাজ: {bengali_day(self.when, today)}, {self.next_step}")
         if self.treatment:
             parts.append("স্প্রে করলে আমাকে জানাবেন কী ওষুধ দিলেন আর কোন তারিখে।")
@@ -95,6 +102,29 @@ def bengali_day(day: date, today: date) -> str:
     name = f"{day.day} {_MONTHS[day.month - 1]}".translate(_DIGITS)
     near = {0: "আজ", 1: "আগামীকাল"}.get((day - today).days)
     return f"{near}, {name}" if near else name
+
+
+def _bengali_number(n: float) -> str:
+    return f"{n:g}".translate(_DIGITS)
+
+
+def amounts(treatment: dict, plot: dict) -> tuple[float, float]:
+    """Litres of water and amount of product for this plot, rounded so they can be measured."""
+    per_acre = treatment["per_acre"]
+    water = per_acre["water_l"] * sum(ACRES[unit] * size for unit, size in plot.items())
+    step = 10 if water >= 100 else 5 if water >= 20 else 1
+    water = max(1, round(water / step) * step)
+    product = water * per_acre["product"] / per_acre["water_l"]  # from the rounded water, so the strength stays right
+    return water, round(product, 0 if product >= 10 else 1)
+
+
+def plot_dose(treatment: dict, plot: dict) -> str:
+    if not plot:
+        return "জমিটা কত বিঘা বা কাঠা বলুন, আপনার জমির হিসেব করে দেব।"
+    water, product = amounts(treatment, plot)
+    size = " ".join(f"{_bengali_number(n)} {UNITS_BN[unit]}" for unit, n in plot.items())
+    return (f"আপনার {size} জমির জন্য লাগবে প্রায় {_bengali_number(water)} লিটার জল "
+            f"আর {_bengali_number(product)} {treatment['per_acre']['unit_bn']} ওষুধ।")
 
 
 def _prompt(memory: str, today: date) -> str:
@@ -124,6 +154,10 @@ treatment_id to a matching option below; the app adds its product, dose and safe
 {options}
 
 last_spray_date: the most recent spray the farmer says was actually done, from memory or their words. Else empty.
+plot_acre, plot_bigha, plot_katha: the size of the plot being treated, exactly as the farmer gave it, from memory or
+their words. 2 bigha 5 katha is plot_bigha 2 and plot_katha 5. Never convert or guess; use 0 if it is not known or if it
+is unclear which plot is meant. If they are only now giving the size for disease signs they already reported and have
+not sprayed for, choose the treatment_id for those signs again.
 harvest_date: only if the farmer said when they will harvest. Else empty.
 changed: only when the farmer's words now contradict or replace a fact in memory about their crop, plot or season.
 Copy that single fact exactly from the "What is known" list into old_fact. New extra information is not a change.
@@ -183,7 +217,17 @@ def check(raw: dict, today: date, memory_ok: bool = True) -> Answer:
         _check_timing(treatment, _day(raw, "last_spray_date"), _day(raw, "harvest_date"), today)
 
     changed = raw.get("changed") if raw.get("changed") in ("crop", "plot", "season") else "none"
-    return Answer(advice, step, when, treatment, changed, str(raw.get("old_fact") or "").strip())
+    return Answer(advice, step, when, treatment, changed, str(raw.get("old_fact") or "").strip(), _plot(raw))
+
+
+def _plot(raw: dict) -> dict:
+    try:
+        plot = {unit: float(raw.get(f"plot_{unit}") or 0) for unit in ACRES}
+    except (TypeError, ValueError):
+        raise BadAnswer("plot sizes must be numbers") from None
+    if min(plot.values()) < 0 or not sum(ACRES[unit] * size for unit, size in plot.items()) <= MAX_ACRES:
+        raise BadAnswer("the plot size is not believable; use 0 if it is not known")
+    return {unit: size for unit, size in plot.items() if size}
 
 
 def _day(raw: dict, key: str) -> date | None:
