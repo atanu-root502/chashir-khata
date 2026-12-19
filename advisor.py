@@ -8,6 +8,8 @@ import logging
 import os
 import re
 import unicodedata
+from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -20,6 +22,9 @@ URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 MODELS = "gemini-3.5-flash-lite,gemini-3.6-flash"  # tried in this order; GEMINI_MODELS in .env overrides it
 MODEL_SECONDS = 12
 BUSY_WAIT, MAX_BUSY_WAIT = 5, 30  # seconds to wait after HTTP 429: when Gemini gives no time, and at most
+BACKOFF = (2, 4, 8)  # seconds before each retry after HTTP 503 or a timeout
+# Called when the farmer is about to wait for a retry. The bot sets it per message.
+on_wait: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar("on_wait", default=None)
 TREATMENTS = {t["id"]: t for t in json.loads(Path(__file__).with_name("agronomy.json").read_text("utf-8"))["treatments"]}
 MAX_DAYS_AHEAD = 60
 ACRES = {"acre": 1, "bigha": 0.33, "katha": 0.33 / 20}  # West Bengal measures
@@ -58,6 +63,10 @@ _CHEMICAL = re.compile(unicodedata.normalize("NFC",
 
 class AdvisorError(Exception):
     """Gemini did not answer. The message is safe to log."""
+
+
+class GeminiTimeout(AdvisorError):
+    """Gemini took too long."""
 
 
 class BadAnswer(ValueError):
@@ -179,13 +188,13 @@ async def _gemini(model: str, thinking: str, seconds: float, system: str, user: 
     request = {"model": model, "system_instruction": system, "input": user, "store": False,
                "generation_config": {"thinking_level": thinking},
                "response_format": {"type": "text", "mime_type": "application/json", "schema": schema}}
-    r = await _post(request, seconds)
+    r = await _post_patiently(request, seconds)
     if r.status_code == 429:
         wait = _busy_wait(r)
         if wait <= MAX_BUSY_WAIT:  # a longer wait means the daily quota is gone, so a retry cannot work
             log.warning("%s is rate limited, retrying once in %ss", model, wait)
             await asyncio.sleep(wait)
-            r = await _post(request, seconds)
+            r = await _post_patiently(request, seconds)
     if r.status_code != 200:
         raise AdvisorError(f"HTTP {r.status_code}")
     try:
@@ -201,12 +210,31 @@ def _busy_wait(r: httpx.Response) -> int:
     return int(after) if after.isdigit() else BUSY_WAIT
 
 
+async def _post_patiently(request: dict, seconds: float) -> httpx.Response:
+    """Post, and retry with growing waits while Gemini is overloaded (HTTP 503) or too slow."""
+    for wait in BACKOFF:
+        try:
+            r = await _post(request, seconds)
+            if r.status_code != 503:
+                return r
+            why = "HTTP 503"
+        except GeminiTimeout as e:
+            why = str(e)
+        log.warning("%s: %s, retrying in %ss", request["model"], why, wait)
+        if tell := on_wait.get():
+            await tell()
+        await asyncio.sleep(wait)
+    return await _post(request, seconds)
+
+
 async def _post(request: dict, seconds: float) -> httpx.Response:
     try:
         async with asyncio.timeout(seconds), httpx.AsyncClient(timeout=seconds) as http:
             return await http.post(URL, json=request, headers={
                 "x-goog-api-key": os.environ["GEMINI_API_KEY"], "Api-Revision": "2026-05-20"})
-    except (httpx.HTTPError, TimeoutError) as e:
+    except (httpx.TimeoutException, TimeoutError) as e:
+        raise GeminiTimeout(type(e).__name__) from None
+    except httpx.HTTPError as e:
         raise AdvisorError(type(e).__name__) from None
 
 

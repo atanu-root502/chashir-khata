@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from geniffy import GeniffyError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
+from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 import advisor
@@ -35,6 +36,7 @@ NOT_HEARD = "কথাটা বুঝতে পারলাম না। আব
 NOT_SAVED = "⚠️ এই কথাটা খাতায় লেখা গেল না। একটু পরে আবার বলুন।"
 PHOTO_TOO_BIG = "ছবিটা খুব বড়। ১০ এমবি-র কম মাপের ছবি পাঠান।"
 PHOTO_UNREADABLE = "ছবিটা খুলতে পারলাম না। ফাইল না দিয়ে সাধারণ ছবি হিসেবে আবার পাঠান।"
+PLEASE_WAIT = "একটু অপেক্ষা করুন…"
 TRY_LATER = "খাতা এখন খোলা যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।"
 FORGET_ASK = "আপনার সব কথা চিরকালের মতো মুছে যাবে। মুছে দেব?"
 FORGOTTEN = "সব মুছে দিয়েছি। আবার শুরু করতে /start লিখুন।"
@@ -80,6 +82,7 @@ async def show_memory(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     if not state.has_consent(user):
         await update.message.reply_text(ASK_CONSENT)
         return
+    advisor.on_wait.set(_please_wait(update.message))
     await update.message.chat.send_action(ChatAction.TYPING)
     try:
         notes = await asyncio.to_thread(memory.context, user)
@@ -109,6 +112,7 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         if not state.has_consent(user):
             await message.reply_text(ASK_CONSENT)
             return
+        advisor.on_wait.set(_please_wait(message))
         words = await _words(message)
         if not words:
             return
@@ -127,6 +131,7 @@ async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         if not state.has_consent(user):
             await message.reply_text(ASK_CONSENT)
             return
+        advisor.on_wait.set(_please_wait(message))
         await message.chat.send_action(ChatAction.TYPING)
         jpeg = await _photo(message)
         if not jpeg:
@@ -150,6 +155,22 @@ async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         if not caption:
             answer.changed = "none"  # a photo alone never corrects what the farmer said
         await _finish(message, user, photo.record(caption), answer, today)
+
+
+def _please_wait(message):
+    """Ask the farmer to wait, once per message however many retries there are."""
+    told = False
+
+    async def tell() -> None:
+        nonlocal told
+        if told:
+            return
+        told = True
+        try:
+            await message.reply_text(PLEASE_WAIT)
+        except TelegramError as e:  # never lose the answer over this
+            log.warning("could not send the wait message: %s", type(e).__name__)
+    return tell
 
 
 async def _recall(user: int, cue: str) -> tuple[str, bool]:

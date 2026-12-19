@@ -29,7 +29,10 @@ def ask(monkeypatch):
 
         async def post(request, seconds):
             models.append(request["model"])
-            return next(script)
+            reply = next(script)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
 
         async def sleep(seconds):
             waits.append(seconds)
@@ -62,5 +65,45 @@ def test_a_spent_daily_quota_falls_back_at_once(ask):
 
 
 def test_other_errors_are_not_retried(ask):
-    _, models, waits = ask(httpx.Response(503), OK)
-    assert (models, waits) == ([LITE, BACKUP], [])
+    for error in (httpx.Response(500), advisor.AdvisorError("ConnectError")):
+        _, models, waits = ask(error, OK)
+        assert (models, waits) == ([LITE, BACKUP], [])
+
+
+OVERLOADED, SLOW = httpx.Response(503), advisor.GeminiTimeout("TimeoutError")
+
+
+@pytest.mark.parametrize("trouble", [OVERLOADED, SLOW])
+def test_overload_and_timeouts_retry_the_same_model_with_backoff(ask, trouble):
+    answer, models, waits = ask(trouble, trouble, trouble, OK)
+    assert (answer.advice, models, waits) == (GOOD["advice"], [LITE] * 4, [2, 4, 8])
+
+
+def test_after_three_retries_the_next_model_then_the_safe_fallback(ask):
+    answer, models, waits = ask(*[OVERLOADED, SLOW] * 4)
+    assert (models, waits) == ([LITE] * 4 + [BACKUP] * 4, [2, 4, 8] * 2)
+    assert answer.advice == advisor.FALLBACK_ADVICE and answer.treatment is None
+
+
+def test_slow_replies_count_as_timeouts(monkeypatch):
+    async def slow(*_, **__):
+        raise httpx.ReadTimeout("slow")
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
+    monkeypatch.setattr(httpx.AsyncClient, "post", slow)
+    with pytest.raises(advisor.GeminiTimeout):
+        asyncio.run(advisor._post({}, 1))
+
+
+def test_the_farmer_is_told_only_when_there_is_a_retry(ask):
+    told = []
+
+    async def tell():
+        told.append(1)
+    token = advisor.on_wait.set(tell)
+    try:
+        ask(OK)
+        assert not told
+        ask(OVERLOADED, OK)
+        assert told
+    finally:
+        advisor.on_wait.reset(token)

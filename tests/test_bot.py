@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from geniffy import GeniffyError
+from telegram.error import TimedOut
 
 import advisor
 import bot
@@ -81,6 +82,33 @@ def test_reply_falls_back_to_text_when_speech_is_down(world, monkeypatch):
     m = send(message())
     m.reply_text.assert_awaited_once_with(world.answer.spoken(DAY))
     assert world.calls[-1][0] == "remember"
+
+
+async def _two_retries_at_once(*_, **__):
+    await asyncio.gather(advisor.on_wait.get()(), advisor.on_wait.get()())
+
+
+@pytest.mark.parametrize("kind", ["text", "photo"])
+def test_farmer_is_asked_to_wait_once_while_gemini_is_retried(world, monkeypatch, kind):
+    press("consent:yes")
+    if kind == "text":
+        async def advise(*_):
+            await _two_retries_at_once()
+            return world.answer
+        monkeypatch.setattr(bot.advisor, "advise", advise)
+        m = send(message())
+    else:
+        monkeypatch.setattr(bot, "_photo", AsyncMock(return_value=b"jpeg"))
+        monkeypatch.setattr(bot.photo, "look", _two_retries_at_once)  # returns None: Gemini never answered
+        m = message()
+        m.caption = None
+        asyncio.run(bot.seen(SimpleNamespace(message=m, effective_user=SimpleNamespace(id=USER)), None))
+    assert [c.args[0] for c in m.reply_text.await_args_list].count("একটু অপেক্ষা করুন…") == 1
+    m.reply_voice.assert_awaited_once()
+
+
+def test_a_failed_wait_message_does_not_lose_the_answer():
+    asyncio.run(bot._please_wait(SimpleNamespace(reply_text=AsyncMock(side_effect=TimedOut())))())
 
 
 def test_long_voice_notes_are_refused_politely(world):
