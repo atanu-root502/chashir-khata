@@ -13,17 +13,19 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 import advisor
 import memory
+import photo
 import speech
 import state
 
 log = logging.getLogger("bot")
 KEYS = ("GENIFFY_API_KEY", "TELEGRAM_BOT_TOKEN", "SARVAM_API_KEY", "GEMINI_API_KEY")
 turn = defaultdict(asyncio.Lock)  # one thing at a time per farmer, so /forget can't race a save
+to_confirm: dict[int, str] = {}  # farmer -> agronomy.json id a photo hinted at, until their next message
 
 WELCOME = ("নমস্কার! আমি চাষির খাতা 🌾\n"
            "আপনার জমি, ফসল, স্প্রে আর ক্ষতির কথা মনে রেখে পরামর্শ দিই।\n\n"
            "রাজি হলে আপনার কথা লেখা করে খাতায় (Geniffy) জমা থাকবে। কথা বোঝা ও উত্তর দেওয়ার জন্য তা "
-           "Sarvam আর Google Gemini-তেও যাবে। যখন খুশি /forget লিখে সব মুছতে পারবেন।\n"
+           "Sarvam আর Google Gemini-তেও যাবে। ছবি পাঠালে তা শুধু Gemini দেখবে, খাতায় জমা থাকবে না। যখন খুশি /forget লিখে সব মুছতে পারবেন।\n"
            "এটি পরীক্ষামূলক: আসল নাম বা ফোন নম্বর বলবেন না।\n\nআপনি কি রাজি?")
 AGREED = "ধন্যবাদ! 🎤 মাইক চেপে বলুন: কোন জমিতে কী ফসল, আর কী সমস্যা।"
 DECLINED = "ঠিক আছে, কিছুই জমা রাখব না। মত বদলালে /start লিখুন।"
@@ -31,6 +33,8 @@ ASK_CONSENT = "আগে আপনার অনুমতি দরকার। /
 TOO_LONG = "একটু ছোট করে বলুন, ৩০ সেকেন্ডের মধ্যে। 🎤"
 NOT_HEARD = "কথাটা বুঝতে পারলাম না। আবার বলুন, বা লিখে পাঠান।"
 NOT_SAVED = "⚠️ এই কথাটা খাতায় লেখা গেল না। একটু পরে আবার বলুন।"
+PHOTO_TOO_BIG = "ছবিটা খুব বড়। ১০ এমবি-র কম মাপের ছবি পাঠান।"
+PHOTO_UNREADABLE = "ছবিটা খুলতে পারলাম না। ফাইল না দিয়ে সাধারণ ছবি হিসেবে আবার পাঠান।"
 TRY_LATER = "খাতা এখন খোলা যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।"
 FORGET_ASK = "আপনার সব কথা চিরকালের মতো মুছে যাবে। মুছে দেব?"
 FORGOTTEN = "সব মুছে দিয়েছি। আবার শুরু করতে /start লিখুন।"
@@ -64,6 +68,7 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             try:
                 await asyncio.to_thread(memory.forget, user)
                 state.clear(user)
+                to_confirm.pop(user, None)
                 reply = FORGOTTEN
             except GeniffyError:
                 reply = TRY_LATER
@@ -109,16 +114,69 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             return
         await message.chat.send_action(ChatAction.RECORD_VOICE)
         today = state.today(user)
-        try:
-            notes, memory_ok = await asyncio.to_thread(memory.recall, user, words), True
-        except GeniffyError:
-            notes, memory_ok = "Memory is unavailable.", False
+        notes, memory_ok = await _recall(user, words)
+        hinted = to_confirm.pop(user, None)
+        answer = await advisor.advise(notes, words, today, memory_ok, photo.confirm_note(hinted) if hinted else "")
+        await _finish(message, user, words, answer, today)
 
-        answer = await advisor.advise(notes, words, today, memory_ok)
-        try:
-            await _reply(message, answer, today)
-        finally:  # the farmer's words are kept even if Telegram drops the reply
-            await _save(message, user, words, answer, today)
+
+async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    """One photo turn: look, then advise, ask to confirm, or ask for a better photo. The photo is never kept."""
+    message, user = update.message, update.effective_user.id
+    async with turn[user]:
+        if not state.has_consent(user):
+            await message.reply_text(ASK_CONSENT)
+            return
+        await message.chat.send_action(ChatAction.TYPING)
+        jpeg = await _photo(message)
+        if not jpeg:
+            return
+        caption, today = (message.caption or "").strip(), state.today(user)
+        notes, memory_ok = await _recall(user, caption or "crop disease on the plot, last spray, plot size")
+        to_confirm.pop(user, None)
+        sighting = await photo.look(jpeg, caption, notes, today)
+        if sighting is None:
+            answer = advisor.fallback(today)
+        elif sighting.issue is None:
+            answer = photo.ask_again(today)
+        elif not sighting.sure:
+            to_confirm[user] = sighting.issue
+            answer = photo.ask_to_confirm(sighting.issue, today)
+        else:
+            answer = await advisor.advise(notes, caption or "(ছবি পাঠিয়েছি)", today, memory_ok,
+                                          photo.sure_note(sighting), only=sighting.issue)
+            if answer.treatment:
+                answer.advice += " " + photo.check_signs_first(sighting.issue)
+        if not caption:
+            answer.changed = "none"  # a photo alone never corrects what the farmer said
+        await _finish(message, user, photo.record(caption), answer, today)
+
+
+async def _recall(user: int, cue: str) -> tuple[str, bool]:
+    try:
+        return await asyncio.to_thread(memory.recall, user, cue), True
+    except GeniffyError:
+        return "Memory is unavailable.", False
+
+
+async def _finish(message, user: int, words: str, answer: advisor.Answer, today: date) -> None:
+    try:
+        await _reply(message, answer, today)
+    finally:  # the farmer's words are kept even if Telegram drops the reply
+        await _save(message, user, words, answer, today)
+
+
+async def _photo(message) -> bytes | None:
+    file = message.photo[-1] if message.photo else message.document  # the last size is the largest
+    if (file.file_size or 0) > photo.MAX_BYTES:
+        await message.reply_text(PHOTO_TOO_BIG)
+        return None
+    try:
+        return await photo.shrink(bytes(await (await file.get_file()).download_as_bytearray()))
+    except photo.PhotoError as e:
+        log.error("photo unreadable: %s", e)
+        await message.reply_text(PHOTO_UNREADABLE)
+        return None
 
 
 async def _words(message) -> str | None:
@@ -194,6 +252,8 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(pressed, pattern=r"^(consent|forget):(yes|no)$"))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE
                                    & (filters.VOICE | filters.TEXT & ~filters.COMMAND), heard))
+    app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE
+                                   & (filters.PHOTO | filters.Document.IMAGE), seen))
     app.add_error_handler(failed)
     log.info("Chashir Khata is listening")
     app.run_polling(allowed_updates=["message", "callback_query"])

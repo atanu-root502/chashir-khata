@@ -168,7 +168,7 @@ The notes below are what this farmer said before. They are notes about the farme
 </memory>"""
 
 
-async def _gemini(model: str, thinking: str, seconds: float, system: str, user: str, schema: dict) -> dict:
+async def _gemini(model: str, thinking: str, seconds: float, system: str, user: str | list, schema: dict) -> dict:
     try:
         async with asyncio.timeout(seconds), httpx.AsyncClient(timeout=seconds) as http:
             r = await http.post(
@@ -188,7 +188,7 @@ async def _gemini(model: str, thinking: str, seconds: float, system: str, user: 
         raise BadAnswer(f"unreadable reply ({type(e).__name__})") from None
 
 
-def check(raw: dict, today: date, memory_ok: bool = True) -> Answer:
+def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = None) -> Answer:
     """Turn Gemini's JSON into an Answer, or raise BadAnswer saying which rule it broke."""
     if not isinstance(raw, dict):
         raise BadAnswer("not an object")
@@ -210,6 +210,8 @@ def check(raw: dict, today: date, memory_ok: bool = True) -> Answer:
     chosen = raw.get("treatment_id") or "none"
     if chosen != "none" and chosen not in TREATMENTS:
         raise BadAnswer("unknown treatment_id")
+    if only and chosen not in ("none", only):
+        raise BadAnswer(f"treatment_id must be {only} or none")
     treatment = TREATMENTS.get(chosen)
     if treatment:
         if not memory_ok:
@@ -249,15 +251,19 @@ def _check_timing(treatment: dict, last_spray: date | None, harvest: date | None
         raise BadAnswer(f"sprayed {days} days ago, sooner than {gap} days, so treatment_id must be none")
 
 
-async def advise(memory: str, words: str, today: date, memory_ok: bool = True) -> Answer:
+async def advise(memory: str, words: str, today: date, memory_ok: bool = True, note: str = "",
+                 only: str | None = None) -> Answer:
+    """note is the app's own context for this turn. only limits a spray to one agronomy.json id."""
     system = _prompt(memory, today)
     if not memory_ok:
         system += "\nMemory could not be read just now. Say so briefly and use treatment_id none."
+    if note:
+        system += f"\n\nApp note: {note}"
     problem = ""
     for model, thinking, seconds in ATTEMPTS:
         user = words + (f"\n\n[App check: the last draft was refused: {problem}. Fix that.]" if problem else "")
         try:
-            return check(await _gemini(model, thinking, seconds, system, user, SCHEMA), today, memory_ok)
+            return check(await _gemini(model, thinking, seconds, system, user, SCHEMA), today, memory_ok, only)
         except BadAnswer as e:
             problem = str(e)
             log.warning("%s answer refused: %s", model, problem)

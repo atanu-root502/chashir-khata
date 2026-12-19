@@ -1,0 +1,175 @@
+"""Leaf photos. Offline with a mocked Gemini, plus one live check that needs the Gemini key."""
+import asyncio
+import os
+import subprocess
+from datetime import date
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+import advisor
+import bot
+import photo
+import state
+
+USER, DAY = 1, date(2026, 9, 10)
+CAPTION = "আমার নদীর ধারের জমির পাতা"
+LOOK = {"crop": "paddy", "symptoms": "Small brown spots.", "likely_issue_id": "brown_spot", "confidence": "high",
+        "need_better_photo": False}
+ADVICE = {"advice": "আজই ব্যবস্থা নিন।", "next_step": "জমিতে স্প্রে করুন", "when": "2026-09-10",
+          "treatment_id": "brown_spot", "last_spray_date": "", "harvest_date": "", "plot_acre": 0, "plot_bigha": 2,
+          "plot_katha": 0, "changed": "none", "old_fact": ""}
+DOSE = advisor.TREATMENTS["brown_spot"]["spoken_bn"]
+
+
+def picture(source="testsrc=size=2000x1000", kind="mjpeg") -> bytes:
+    return subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source, "-frames:v", "1",
+                           "-c:v", kind, "-f", "image2pipe", "pipe:1"], capture_output=True, check=True).stdout
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    """Everything outside the bot is fake. world.look and world.advice are what Gemini returns."""
+    monkeypatch.setattr(state, "PATH", tmp_path / "state.sqlite3")
+    bot.turn.clear()
+    bot.to_confirm.clear()
+    w = SimpleNamespace(saved=[], asked=[], look=dict(LOOK), second_look={}, advice=dict(ADVICE))
+
+    async def gemini(model, thinking, seconds, system, user, schema):
+        is_photo = schema is photo.SCHEMA
+        second = is_photo and sum(a.photo for a in w.asked) % 2 == 1
+        w.asked.append(SimpleNamespace(photo=is_photo, system=system, user=user))
+        if w.second_look is None and second:
+            raise advisor.AdvisorError("HTTP 503")
+        return w.look | (w.second_look if second else {}) if is_photo else w.advice
+    monkeypatch.setattr(advisor, "_gemini", gemini)
+    monkeypatch.setattr(bot.memory, "recall", lambda u, cue: "MEMORY NOTES")
+    monkeypatch.setattr(bot.memory, "remember", lambda u, words, day: w.saved.append((words, day)))
+    monkeypatch.setattr(bot.speech, "speak", AsyncMock(return_value=b"OggS"))
+    state.set_today(USER, DAY)
+    state.set_consent(USER, True)
+    return w
+
+
+def send(caption=None, image=None, as_file=False, size=1000, text=None):
+    file = SimpleNamespace(file_size=size, get_file=AsyncMock(return_value=SimpleNamespace(
+        download_as_bytearray=AsyncMock(return_value=bytearray(image or picture())))))
+    m = SimpleNamespace(text=text, voice=None, caption=caption, photo=() if as_file else (None, file),
+                        document=file if as_file else None, reply_text=AsyncMock(), reply_voice=AsyncMock(),
+                        chat=SimpleNamespace(send_action=AsyncMock()), file=file)
+    bot.turn.clear()  # each asyncio.run has its own event loop
+    update = SimpleNamespace(message=m, effective_user=SimpleNamespace(id=USER))
+    asyncio.run((bot.heard if text else bot.seen)(update, None))
+    return m
+
+
+def spoken():
+    return bot.speech.speak.await_args.args[0]
+
+
+@pytest.mark.parametrize("as_file", [False, True])
+def test_high_gives_the_agronomy_json_dose_by_voice_and_one_line(world, as_file):
+    m = send(CAPTION, as_file=as_file)
+    assert DOSE in spoken() and "১৩০ লিটার জল" in spoken() and "না মিললে স্প্রে করবেন না" in spoken()
+    m.reply_voice.assert_awaited_once()
+    m.reply_text.assert_awaited_once()
+    assert "MEMORY NOTES" in world.asked[0].system and CAPTION in world.asked[0].user[0]["text"]
+
+
+def test_medium_asks_first_and_gives_the_dose_only_after_a_yes(world):
+    world.look["confidence"] = "medium"
+    send()
+    assert "হতে পারে" in spoken() and DOSE not in spoken() and all(a.photo for a in world.asked)
+    send(text="হ্যাঁ, মিলছে")
+    assert "last photo looked like brown_spot" in world.asked[-1].system and DOSE in spoken()
+    send(text="ধন্যবাদ")
+    assert "last photo" not in world.asked[-1].system  # the hint lasts for one message
+
+
+@pytest.mark.parametrize("look", [
+    {"confidence": "low"}, {"likely_issue_id": "unknown"}, {"crop": "not_a_crop"}, {"crop": "other_crop"},
+    {"need_better_photo": True}, {"confidence": "medium", "need_better_photo": True},
+])
+def test_low_unknown_or_not_a_crop_gives_no_spray_and_asks_for_a_better_photo(world, look):
+    world.look |= look
+    send(CAPTION)
+    assert DOSE not in spoken() and "দিনের আলোয় একটা পাতার কাছ থেকে ছবি পাঠান" in spoken()
+    assert all(a.photo for a in world.asked) and not bot.to_confirm
+
+
+def test_two_looks_that_name_different_diseases_give_no_spray(world):
+    world.second_look = {"likely_issue_id": "blast"}
+    send()
+    assert DOSE not in spoken() and "ছবি পাঠান" in spoken() and not bot.to_confirm
+
+
+def test_one_sure_look_is_not_enough_for_a_dose(world):
+    world.second_look = {"confidence": "medium"}
+    send()
+    assert DOSE not in spoken() and bot.to_confirm == {USER: "brown_spot"}
+
+
+def test_advice_cannot_switch_to_another_disease(world):
+    world.advice["treatment_id"] = "blast"
+    send()
+    assert spoken().startswith(advisor.FALLBACK_ADVICE)
+
+
+def test_a_recent_spray_still_blocks_the_dose(world):
+    world.advice["last_spray_date"] = "2026-09-08"
+    send()
+    assert DOSE not in spoken()
+
+
+def test_only_the_caption_and_the_fact_are_saved(world):
+    send(CAPTION)
+    send()
+    assert world.saved == [(f"farmer sent a photo of নদীর ধারের জমি\n{CAPTION}", DAY),
+                           ("farmer sent a photo of their plot", DAY)]
+
+
+def test_no_consent_means_the_photo_is_not_even_downloaded(world):
+    state.set_consent(USER, False)
+    m = send(CAPTION)
+    m.reply_text.assert_awaited_once_with(bot.ASK_CONSENT)
+    m.file.get_file.assert_not_awaited()
+    assert world.asked == [] and world.saved == []
+
+
+def test_big_or_unreadable_files_are_refused(world):
+    big = send(size=photo.MAX_BYTES + 1)
+    big.reply_text.assert_awaited_once_with(bot.PHOTO_TOO_BIG)
+    big.file.get_file.assert_not_awaited()
+    for junk in (b"#EXTM3U\nhttp://example.com/x", b"\xff\xd8\xff broken"):
+        send(image=junk).reply_text.assert_awaited_once_with(bot.PHOTO_UNREADABLE)
+    assert world.asked == [] and world.saved == []
+
+
+def test_forget_also_drops_a_pending_photo_hint(world, monkeypatch):
+    monkeypatch.setattr(bot.memory, "forget", lambda u: None)
+    bot.to_confirm[USER] = "blast"
+    query = SimpleNamespace(data="forget:yes", answer=AsyncMock(), edit_message_text=AsyncMock())
+    asyncio.run(bot.pressed(SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=USER)), None))
+    assert not bot.to_confirm
+
+
+@pytest.mark.parametrize("source, kind, size", [
+    ("testsrc=size=2000x1000", "mjpeg", b"1280x640"), ("testsrc=size=1000x3000", "png", b"427x1280"),
+    ("testsrc=size=400x300", "png", b"400x300"),
+])
+def test_photos_are_shrunk_to_a_small_jpeg(source, kind, size):
+    jpeg = asyncio.run(photo.shrink(picture(source, kind)))
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x",
+                            "-i", "pipe:0"], input=jpeg, capture_output=True, check=True).stdout
+    assert jpeg[:3] == b"\xff\xd8\xff" and probe.strip() == size
+
+
+@pytest.mark.live
+def test_live_a_picture_that_is_not_a_crop_gets_no_diagnosis():
+    if not os.environ.get("GEMINI_API_KEY"):
+        pytest.skip("GEMINI_API_KEY is not set")
+    jpeg = asyncio.run(photo.shrink(picture()))
+    seen = asyncio.run(photo.look(jpeg, "ধানের পাতায় দাগ", "Nothing is known about this user yet.", DAY))
+    assert seen is not None, "every Gemini attempt failed"
+    assert seen.issue is None
