@@ -28,10 +28,10 @@ def test_correct_replaces_the_old_fact(farmer):
     learn(farmer, "আমার নদীর ধারের জমিতে ধান লাগিয়েছি।")
     facts = memory.space_for(farmer).memories.list().memories
     old = next(m for m in facts if "rice" in m.text.lower() or "paddy" in m.text.lower() or "ধান" in m.text)
-    assert memory.correct(farmer, "crop", old.text, "নদীর ধারের জমিতে এখন ধান নয়, আলু আছে।", date(2026, 12, 5))
+    assert memory.correct(farmer, old.text, "নদীর ধারের জমিতে এখন ধান নয়, আলু আছে।", date(2026, 12, 5))
     assert old.id not in [m.id for m in memory.space_for(farmer).memories.list().memories]
 
 
 def test_correct_leaves_memory_alone_without_a_clear_match(farmer):
     learn(farmer, "আমার দুই বিঘা জমি আছে।")
-    assert not memory.correct(farmer, "crop", "The tractor is blue", "আলু লাগিয়েছি", DAY)
+    assert not memory.correct(farmer, "The tractor is blue", "আলু লাগিয়েছি", DAY)
