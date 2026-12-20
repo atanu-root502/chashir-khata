@@ -15,15 +15,14 @@ ANY = next(iter(advisor.TREATMENTS))
 
 def test_good_answer_ends_with_one_dated_step():
     answer = advisor.check(GOOD, TODAY)
-    assert answer.spoken(TODAY).endswith("পরের কাজ: ১৪ ডিসেম্বর, ক্ষেত আবার দেখুন।")
-    assert answer.line(TODAY) == "👉 ক্ষেত আবার দেখুন — ১৪ ডিসেম্বর"
+    assert answer.text(TODAY).endswith("👉 পরের কাজ: ১৪ ডিসেম্বর, ক্ষেত আবার দেখুন।")
 
 
 @pytest.mark.parametrize("change", [
     {"advice": "লিটারে ২ মিলি ওষুধ দিন।"}, {"advice": "দুই গ্রাম গুলে দিন।"}, {"next_step": "৫ কেজি ইউরিয়া দিন"},
     {"advice": "প্রপিকোনাজল দিন।"}, {"advice": "ক্ষেতে Tricyclazole দিন।"}, {"advice": "Spray now."},
     {"advice": ""}, {"next_step": ""}, {"when": "soon"}, {"when": "2026-12-10"}, {"when": "2027-12-10"},
-    {"treatment_id": "made_up"},
+    {"treatment_id": "made_up"}, {"speak": "লিটারে ২ মিলি দিন।"}, {"speak": "প্রপিকোনাজল দিন।"},
 ])
 def test_unsafe_or_incomplete_answers_are_refused(change):
     with pytest.raises(advisor.BadAnswer):
@@ -42,10 +41,60 @@ def test_no_spray_too_soon_or_too_near_harvest(treatment, timing):
         advisor.check(GOOD | {"treatment_id": treatment} | timing, TODAY)
 
 
-def test_dose_comes_word_for_word_from_agronomy_json():
-    answer = advisor.check(GOOD | {"treatment_id": ANY}, TODAY)
-    spoken = answer.spoken(TODAY)
-    assert advisor.TREATMENTS[ANY]["spoken_bn"] in spoken and advisor.TREATMENTS[ANY]["safety_bn"] in spoken
+@pytest.mark.parametrize("key, gap", [("brown_spot", "আগে কৃষি দপ্তরের কর্মীকে জিজ্ঞেস করুন"),
+                                      ("blast", "অন্তত ১০ দিন পরে"), ("sheath_blight", "অন্তত ১০ দিন পরে")])
+def test_the_text_has_product_dose_interval_harvest_wait_and_safety_from_agronomy_json(key, gap):
+    t = advisor.TREATMENTS[key]
+    text = advisor.check(GOOD | {"treatment_id": key}, TODAY).text(TODAY)
+    for part in (t["dose_bn"], t["product"], t["safety_bn"], gap):
+        assert part in text
+    assert "ধান কাটার আগের" in t["dose_bn"]  # the days to wait before harvest
+
+
+SPRAY = {"treatment_id": "blast", "next_step": "ক্ষেতে স্প্রে করুন", "when": "2026-12-11"}
+CODE_LINE = "ঝলসা রোগ মনে হচ্ছে, আজ, ১১ ডিসেম্বর স্প্রে করুন।"
+
+
+def test_voice_is_the_short_version_and_the_dose_is_only_in_the_text():
+    answer = advisor.check(GOOD | SPRAY | {"speak": "ঝলসা রোগ হয়েছে। আজই স্প্রে করুন।", "plot_bigha": 2}, TODAY)
+    assert answer.voice(TODAY) == "ঝলসা রোগ হয়েছে। আজই স্প্রে করুন। দস্তানা-মুখোশ পরুন। বিস্তারিত লেখায় দিলাম।"
+    assert "৫২ গ্রাম" in answer.text(TODAY)
+    answer = advisor.check(GOOD | {"speak": "দাগ কমছে. তিন দিন পরে দেখুন. বিস্তারিত লেখায় দিলাম"}, TODAY)
+    assert answer.voice(TODAY) == "দাগ কমছে। তিন দিন পরে দেখুন। বিস্তারিত লেখায় দিলাম।"  # said once, no gloves
+
+
+@pytest.mark.parametrize("speak", [
+    "", "Spray now.", "ঝলসা রোগ হয়েছে।", "আজই স্প্রে করুন।",  # half of it missing
+    "বাদামি দাগ রোগ হয়েছে। আজই স্প্রে করুন।",  # not the disease being treated
+    "ঝলসা রোগ হয়েছে। " + "খুব " * 40 + "তাড়াতাড়ি স্প্রে করুন।",  # trimming would lose the next step
+])
+def test_a_spoken_spray_always_names_its_disease_the_day_and_gloves(speak):
+    voice = advisor.check(GOOD | SPRAY | {"speak": speak}, TODAY).voice(TODAY)
+    assert voice == f"{CODE_LINE} {advisor.GLOVES} {advisor.DETAILS}"
+
+
+def test_voice_never_says_spray_when_no_spray_is_advised():
+    voice = advisor.check(GOOD | {"speak": "ঝলসা রোগ হয়েছে। আজই স্প্রে করুন।"}, TODAY).voice(TODAY)
+    assert voice == "১৪ ডিসেম্বর, ক্ষেত আবার দেখুন। বিস্তারিত লেখায় দিলাম।"
+    voice = advisor.check(GOOD | {"speak": "ধান সেরে উঠছে। এখন স্প্রে করবেন না।"}, TODAY).voice(TODAY)
+    assert "স্প্রে করবেন না" in voice
+
+
+def test_long_speech_is_cut_at_a_sentence():
+    assert advisor.shorten("এক। দুই? তিন!", 100) == "এক। দুই?"
+    assert advisor.shorten("ছোট কথা। " + "লম্বা " * 30 + "।", 50) == "ছোট কথা।"
+    assert advisor.shorten("লম্বা " * 30, 50) == ""
+
+
+@pytest.mark.parametrize("speak", ["", "ক" * 149 + "।", "ছোট কথা। " * 40, "লম্বা " * 60])
+@pytest.mark.parametrize("extra", [{}, *({"treatment_id": t, "when": "2026-12-28"} for t in advisor.TREATMENTS)])
+@pytest.mark.parametrize("from_photo", [False, True])
+def test_voice_is_never_longer_than_the_limit(speak, extra, from_photo):
+    answer = advisor.check(GOOD | {"next_step": "ক্ষেত " * 30} | extra | {"speak": speak}, TODAY)
+    answer.from_photo = from_photo
+    voice = answer.voice(TODAY)
+    assert len(voice) <= advisor.MAX_SPOKEN and voice.endswith(advisor.DETAILS)
+    assert (advisor.GLOVES in voice) == bool(extra) and (advisor.CHECK_SIGNS in voice) == bool(extra and from_photo)
 
 
 @pytest.mark.parametrize("treatment, plot, water, product", [
@@ -63,14 +112,14 @@ def test_dose_for_the_farmers_plot(treatment, plot, water, product):
 
 
 def test_reply_gives_the_plot_dose_as_well_as_the_per_acre_dose():
-    spoken = advisor.check(GOOD | {"treatment_id": "blast", "plot_bigha": 2, "plot_katha": 0}, TODAY).spoken(TODAY)
-    assert "একরে আশি গ্রাম" in spoken
-    assert "আপনার ২ বিঘা জমির জন্য লাগবে প্রায় ১৩০ লিটার জল আর ৫২ গ্রাম ওষুধ।" in spoken
+    text = advisor.check(GOOD | {"treatment_id": "blast", "plot_bigha": 2, "plot_katha": 0}, TODAY).text(TODAY)
+    assert "একরে আশি গ্রাম" in text
+    assert "আপনার ২ বিঘা জমির জন্য লাগবে প্রায় ১৩০ লিটার জল আর ৫২ গ্রাম ওষুধ।" in text
 
 
 def test_reply_asks_for_the_plot_size_when_unknown():
-    spoken = advisor.check(GOOD | {"treatment_id": "blast"}, TODAY).spoken(TODAY)
-    assert "একরে আশি গ্রাম" in spoken and "জমিটা কত বিঘা" in spoken and "জমির জন্য লাগবে" not in spoken
+    text = advisor.check(GOOD | {"treatment_id": "blast"}, TODAY).text(TODAY)
+    assert "একরে আশি গ্রাম" in text and "জমিটা কত বিঘা" in text and "জমির জন্য লাগবে" not in text
 
 
 @pytest.mark.parametrize("size", [{"plot_bigha": -1}, {"plot_acre": 5000}, {"plot_katha": "many"},

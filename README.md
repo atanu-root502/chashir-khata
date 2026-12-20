@@ -1,8 +1,8 @@
 # Chashir Khata (চাষির খাতা)
 
 A farm diary that farmers in Bengal can talk to. Send a Bengali voice note to
-[@chashir_khata_bot](https://t.me/chashir_khata_bot). It remembers your plots, crops, sprays and damage, and answers by
-voice with one next step and the date to do it.
+[@chashir_khata_bot](https://t.me/chashir_khata_bot). It remembers your plots, crops, sprays and damage, and answers with
+a short voice note and a text, always with one next step and the date to do it.
 
 Studio1 Buildathon 2026, PS-04 Climate-Resilient Farm Advisory, Path 1. Memory by [Geniffy](https://docs.geniffy.com).
 
@@ -13,7 +13,8 @@ the crop and the spray, judges the result, and gives the next step.
 
 ## What it does
 
-- Listens to Bengali voice notes (up to 30 seconds) or typed Bengali, and answers by voice with one line of text.
+- Listens to Bengali voice notes (up to 30 seconds) or typed Bengali, and answers with a voice note of about
+  15 seconds. The full advice comes as text.
 - Looks at a leaf photo, with or without a caption, for brown spot, blast and sheath blight in paddy.
 - Remembers plots, crops, sprays and damage, and picks up where the farmer left off.
 - Gives the spray dose per acre and for the farmer's own plot, in bigha, katha or acres.
@@ -26,7 +27,7 @@ the crop and the spray, judges the result, and gives the next step.
 ```
 voice note (OGG/Opus) -> ffmpeg -> Sarvam speech to text (or typed Bengali)
   -> Geniffy briefing(cue=farmer's words)
-  -> Gemini JSON, checked by code -> Sarvam text to speech -> 24 kbps voice note + one line of text
+  -> Gemini JSON, checked by code -> short voice note (Sarvam text to speech, 24 kbps) + full text
   -> Geniffy saves the farmer's words (never the bot's reply)
 ```
 
@@ -74,18 +75,9 @@ cp .env.example .env      # then fill in the four keys
 
 It uses long polling, so it needs no public URL. Run only one copy at a time.
 
-## Demo (about 3 minutes)
+## Demo
 
-1. `/start`, then tap **হ্যাঁ, রাজি**. The bot asks your name: say or type a made-up one, such as "রহিমদা".
-2. `/date 2026-09-10`. Say: "আমার নদীর ধারের দুই বিঘা জমিতে স্বর্ণ ধান। পাতায় ছোট গোল তিলের মতো বাদামি দাগ, মাঝখানটা ধূসর, চারপাশে হলুদ।"
-   The bot advises a spray.
-3. Say which product you sprayed today. **Save** is done; give Geniffy up to a minute to learn it.
-4. Stop and restart the bot. `/date 2026-09-20`. This is the **return**, ten days later.
-5. Say: "নতুন পাতায় আর দাগ নেই। এবার কী করব?" The bot **retrieves** the spray and **continues** with the next step.
-6. Send a close photo of one leaf, with a caption such as "নদীর ধারের জমির পাতা". If the bot asks you to confirm the
-   signs, say "হ্যাঁ, মিলছে" to get the dose for your 2 bigha. Do this before step 3 or after `/forget`: the bot will
-   not advise a second spray soon after the first.
-7. `/memory` shows what it knows. `/forget` erases it.
+[DEMO.md](DEMO.md) is the 3-minute script.
 
 ## Commands
 
@@ -103,7 +95,9 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 - Gemini's free tier has small per-minute and daily limits. A photo uses two or three requests. Past the limit, the bot
   gives a safe answer without spray advice.
 - There is no weather feed. The bot reacts to a cyclone warning the farmer mentions and never claims a forecast.
-- If speech fails, the answer is sent as text. If memory fails, no spray is advised.
+- The voice note is at most 150 characters, plus the farmer's name. Code cuts it at a sentence, and always adds "wear
+  gloves and a mask" to a spray. The product, dose, days between sprays, days before harvest and full safety are in the text.
+- If speech fails, the answer still comes as text. If memory fails, no spray is advised.
 - On a bad network the bot asks the farmer to wait, once per message, and tries again. If there is still no answer, it
   asks them to send the message again later. A reply more than 2 minutes late starts with an apology.
 

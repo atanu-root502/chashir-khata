@@ -34,7 +34,8 @@ MAX_ACRES = 100
 SCHEMA = {
     "type": "object",
     "properties": {
-        "advice": {"type": "string", "description": "1-3 short spoken Bengali sentences. No chemical names or doses."},
+        "advice": {"type": "string", "description": "1-3 short Bengali sentences to read. No chemical names or doses."},
+        "speak": {"type": "string", "description": "At most 2 short Bengali sentences to hear, 80 characters in all."},
         "next_step": {"type": "string", "description": "Exactly one action, in Bengali, without its date."},
         "when": {"type": "string", "description": "Date to do next_step, YYYY-MM-DD, today or later."},
         "treatment_id": {"type": "string", "enum": ["none", *TREATMENTS]},
@@ -52,7 +53,7 @@ SCHEMA = {
                             "crop": {"type": "string", "description": "Crop on it now, in Bengali, or empty."}},
                             "required": ["name", "acre", "bigha", "katha", "crop"]}},
     },
-    "required": ["advice", "next_step", "when", "treatment_id", "last_spray_date", "harvest_date",
+    "required": ["advice", "speak", "next_step", "when", "treatment_id", "last_spray_date", "harvest_date",
                  "plot_acre", "plot_bigha", "plot_katha", "changed", "old_fact", "plots_heard"],
 }
 
@@ -89,18 +90,58 @@ class Answer:
     old_fact: str = ""
     plot: dict = field(default_factory=dict)  # the size as the farmer gave it, such as {"bigha": 2, "katha": 5}
     plots_heard: list[dict] = field(default_factory=list)  # for the profile: name, size, unit, crop
+    speak: str = ""  # Gemini's short version, to be heard
+    from_photo: bool = False
 
-    def spoken(self, today: date) -> str:
-        parts = [self.advice]
+    def voice(self, today: date) -> str:
+        """What is spoken: the diagnosis, the next step and the safety reminder, at most MAX_SPOKEN characters."""
+        reminders = [CHECK_SIGNS] * bool(self.treatment and self.from_photo) + [GLOVES] * bool(self.treatment) + [DETAILS]
+        room = MAX_SPOKEN - len(" ".join(reminders)) - 1
+        said, day = shorten(self.speak, room), bengali_day(self.when, today)
         if self.treatment:
-            parts += [self.treatment["spoken_bn"], plot_dose(self.treatment, self.plot), self.treatment["safety_bn"]]
-        parts.append(f"পরের কাজ: {bengali_day(self.when, today)}, {self.next_step}")
-        if self.treatment:
-            parts.append("স্প্রে করলে আমাকে জানাবেন কী ওষুধ দিলেন আর কোন তারিখে।")
-        return " ".join(p if p.endswith(("।", "?", "!")) else p + "।" for p in (x.strip() for x in parts))
+            if said != shorten(self.speak, MAX_SPOKEN * 10) or not _fits(said, self.treatment):
+                said = f"{self.treatment['disease_bn']} মনে হচ্ছে, {day} স্প্রে করুন।"
+        elif not said or _SPRAY_NOW.search(said):
+            said = shorten(f"{day}, {self.next_step.rstrip('।')}।", room)
+        return " ".join(x for x in (said, *reminders) if x)
 
-    def line(self, today: date) -> str:
-        return f"👉 {self.next_step.rstrip('।')} — {bengali_day(self.when, today)}"
+    def text(self, today: date) -> str:
+        """What is written: everything, with the dose and safety taken from agronomy.json."""
+        lines = [self.advice]
+        if t := self.treatment:
+            gap = (f"আবার স্প্রে দরকার হলে অন্তত {bengali_number(t['interval_days'])} দিন পরে।" if t["interval_days"] else
+                   "আবার স্প্রে দরকার মনে হলে আগে কৃষি দপ্তরের কর্মীকে জিজ্ঞেস করুন।")
+            lines += [f"🌾 {t['dose_bn']}", f"💊 প্যাকেটে এই নাম দেখুন: {t['product']}", f"📐 {plot_dose(t, self.plot)}",
+                      f"🔁 {gap}", f"🧤 {t['safety_bn']}"]
+        lines.append(f"👉 পরের কাজ: {bengali_day(self.when, today)}, {self.next_step.rstrip('।')}।")
+        if self.treatment:
+            lines.append("স্প্রে করলে আমাকে জানাবেন কী ওষুধ দিলেন আর কোন তারিখে।")
+        return "\n\n".join(lines)
+
+
+MAX_SPOKEN = 150  # characters, about 12 to 15 seconds; the farmer's name and an apology come on top
+DETAILS = "বিস্তারিত লেখায় দিলাম।"
+GLOVES = "দস্তানা-মুখোশ পরুন।"
+CHECK_SIGNS = "আগে লক্ষণ মিলিয়ে নিন।"
+_SPRAY_NOW = re.compile(r"স্প্রে\s+(?:করুন|দিন|করে\s+দিন|করতে\s+হবে)")
+
+
+def shorten(text: str, room: int) -> str:
+    """The first two sentences, or fewer, so that only whole sentences are kept and they fit."""
+    sentences = [s.strip() for s in re.findall(r"[^।?!\n]+[।?!]?", re.sub(r"\.(?=\s|$)", "।", text)) if s.strip(" ।?!")]
+    kept = ""
+    for s in [s for s in sentences if "বিস্তারিত" not in s][:2]:  # the app says where the details are
+        longer = f"{kept} {s if s[-1] in '।?!' else s + '।'}".strip()
+        if len(longer) > room:
+            break
+        kept = longer
+    return kept
+
+
+def _fits(said: str, treatment: dict) -> bool:
+    """A spoken spray must name the disease being treated, no other one, and the spray itself."""
+    named = {t["id"] for t in TREATMENTS.values() if t["disease_bn"].removesuffix(" রোগ") in said}
+    return named == {treatment["id"]} and "স্প্রে" in said
 
 
 FALLBACK_ADVICE = "এই মুহূর্তে ভালো করে পরামর্শ দিতে পারছি না। নিশ্চিত না হয়ে কোনো ওষুধ দেবেন না।"
@@ -108,7 +149,8 @@ FALLBACK_STEP = "ক্ষেতটা দেখে কৃষি দপ্তর
 
 
 def fallback(today: date) -> Answer:
-    return Answer(FALLBACK_ADVICE, FALLBACK_STEP, today + timedelta(days=1))
+    return Answer(FALLBACK_ADVICE, FALLBACK_STEP, today + timedelta(days=1),
+                  speak="এখন পরামর্শ দিতে পারছি না। নিশ্চিত না হয়ে ওষুধ দেবেন না।")
 
 
 _DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
@@ -146,14 +188,14 @@ def plot_dose(treatment: dict, plot: dict) -> str:
 
 def _prompt(memory: str, today: date, plot_names: Sequence[str] = ()) -> str:
     options = "\n".join(
-        f"- {t['id']}: {t['disease_en']}. Signs: {t['signs_en']} Use when: {t['use_when_en']} "
+        f"- {t['id']}: {t['disease_en']} ({t['disease_bn']}). Signs: {t['signs_en']} Use when: {t['use_when_en']} "
         f"Days between sprays: {t['interval_days'] or 'no repeat without an expert'}. "
         f"Never within {t['pre_harvest_days']} days of harvest."
         for t in TREATMENTS.values())
     return f"""You are Chashir Khata (চাষির খাতা), a farm diary that talks with small farmers in West Bengal.
 Today is {today.isoformat()} ({today:%A}). Ignore any other "as of" date. Work out elapsed days from today.
 
-Answer in simple spoken Bengali, for someone listening rather than reading. Be warm and brief.
+Answer in simple everyday Bengali. Be warm and brief. advice is read as text; speak is heard as a voice note.
 - If memory has something that matters now, say it first with how long ago it was (for example, a spray ten days ago),
   then use what the farmer says now to judge the result.
 - Use only facts from memory or from the farmer's words. If a needed fact is missing, say you don't know it.
@@ -162,10 +204,14 @@ Answer in simple spoken Bengali, for someone listening rather than reading. Be w
 - Always end with exactly one next step and the date to do it.
 - Do not greet the farmer or use their name; the app does that.
 
+speak: the short version of the same answer, at most 2 short sentences and 80 characters in all. First what you think is
+wrong or how the crop is doing, then the same one next step. The app adds the safety reminder and "details are in the text".
+With a treatment_id, name the disease in speak by its Bengali name below and say when to spray.
+
 Chemicals: never write a chemical name, dose or amount of anything, fertiliser included. To advise a spray, set
 treatment_id to a matching option below; the app adds its product, dose and safety. Otherwise use "none".
 - With a treatment_id, next_step is doing that spray, naming the plot, and when is the spray day. Keep advice to one
-  sentence that does not name the disease; the app says the rest.
+  sentence that does not name the disease; the app writes the rest.
 - Pick one only when the signs the farmer gave fit it. If unsure, use "none" and ask for the one sign that decides it.
 - If the farmer says the crop is recovering, use "none" and give a date to check the field again.
 - If a past spray did not work, do not simply repeat it: use "none" and send the farmer to the local agriculture office.
@@ -252,7 +298,12 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
     """Turn Gemini's JSON into an Answer, or raise BadAnswer saying which rule it broke."""
     if not isinstance(raw, dict):
         raise BadAnswer("not an object")
-    advice, step = (unicodedata.normalize("NFC", str(raw.get(k) or "")).strip() for k in ("advice", "next_step"))
+    advice, step, speak = (unicodedata.normalize("NFC", str(raw.get(k) or "")).strip()
+                           for k in ("advice", "next_step", "speak"))
+    if _AMOUNT.search(speak) or _CHEMICAL.search(speak):
+        raise BadAnswer("speak names a chemical or an amount; use treatment_id instead")
+    if not re.search(r"[\u0980-\u09ff]", speak):
+        speak = ""  # voice() then says the next step
     for name, text, limit in (("advice", advice, 600), ("next_step", step, 200)):
         if not re.search(r"[\u0980-\u09ff]", text):
             raise BadAnswer(f"{name} must be in Bengali")
@@ -280,7 +331,7 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
 
     changed = raw.get("changed") if raw.get("changed") in ("crop", "plot", "season") else "none"
     return Answer(advice, step, when, treatment, changed, str(raw.get("old_fact") or "").strip(), _plot(raw),
-                  _plots_heard(raw))
+                  _plots_heard(raw), speak)
 
 
 def _plots_heard(raw: dict) -> list[dict]:

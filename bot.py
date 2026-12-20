@@ -303,6 +303,7 @@ async def _judge_photo(chat: Exchange, user: int, jpeg: bytes, caption: str, not
                                             plot_names=_plot_names(user)))
     if answer.treatment:
         answer.advice += " " + photo.check_signs_first(sighting.issue)
+        answer.from_photo = True
     return answer
 
 
@@ -361,7 +362,7 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
     """Send the answer, or say the network failed if there is none. Either way, keep the farmer's words."""
     try:
         if answer:
-            await _speak_and_write(chat, _named(user, answer.spoken(today)), _named(user, answer.line(today)))
+            await _speak_and_write(chat, _named(user, answer.voice(today)), _named(user, answer.text(today)))
         else:
             await chat.network_problem()
     finally:
@@ -426,12 +427,7 @@ async def _speak_and_write(chat: Exchange, spoken: str, written: str) -> None:
         await chat.twice(lambda: chat.message.reply_voice(ogg))
     except (speech.SpeechError, Offline) as e:
         log.error("voice reply failed: %s", e)
-        await chat.say(spoken)  # better to read it than to get nothing
-        return
-    try:
-        await chat.twice(lambda: chat.message.reply_text(chat.with_apology(written)))
-    except Offline:
-        log.error("the line under the voice note was not sent")  # they have the answer, so no need to ask again
+    await chat.say(written)  # it holds the dose, so it goes out even when the voice note could not
 
 
 async def _save(chat: Exchange, user: int, words: str, answer: advisor.Answer | None, today: date) -> None:
