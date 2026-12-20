@@ -146,6 +146,12 @@ def test_a_recent_spray_still_blocks_the_dose(world):
     assert DOSE not in written()
 
 
+def test_a_photo_with_a_storm_warning_gets_the_storm_plan_and_no_spray(world):
+    world.advice = {"storm": "coming", "plots": [], "steps": {}}
+    send("ঝড় আসছে, পাতায় দাগ")
+    assert "৪৮ ঘণ্টা" in written() and DOSE not in written() and not any(a.photo for a in world.asked)
+
+
 def test_only_the_caption_and_the_fact_are_saved(world):
     send(CAPTION)
     send()

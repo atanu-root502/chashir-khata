@@ -19,6 +19,7 @@ the crop and the spray, judges the result, and gives the next step.
 - Remembers plots, crops, sprays and damage, and picks up where the farmer left off.
 - Gives the spray dose per acre and for the farmer's own plot, in bigha, katha or acres.
 - Ends every answer with one next step and its date.
+- When the farmer mentions a storm or heavy rain, recalls which plots flooded before and gives a plan that starts there.
 - Asks the farmer's name once, calls them by it, and changes it when they say it was wrong.
 - Shows the farmer's profile, with their plots, sizes and crops, on `/profile`.
 
@@ -40,6 +41,11 @@ A photo is shrunk to a small JPEG without its location data and shown to Gemini 
 | Unsure, different diseases, or not paddy | no spray advice; asks for a closer daylight photo or a description |
 
 The photo is never stored. Geniffy gets only "farmer sent a photo of (plot)" and the farmer's caption, not the diagnosis.
+
+A storm or heavy rain in the farmer's words takes a different path ([storm.py](storm.py)). The briefing is asked for past
+floods and all plots. Gemini points at the memory lines and may reword the steps; code checks both, puts the plots that
+flooded or lie low first, and picks the steps from [storm_playbook.json](storm_playbook.json). No spray is ever advised in
+that answer. The farmer's own storm reports are saved like everything else they say.
 
 ## Where Geniffy is used
 
@@ -96,6 +102,8 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 - Plot sizes use 1 bigha = 0.33 acre and 1 bigha = 20 katha (West Bengal). Code does the arithmetic, not Gemini.
 - Gemini's free tier has small per-minute and daily limits. A photo uses two or three requests. Past the limit, the bot
   gives a safe answer without spray advice.
+- The storm steps link their sources too, where one was found. **The 48-hour wait, starting with low plots, the 10-day
+  harvest window and the seed and fertiliser storage step are this project's own rules**, also not reviewed by an agronomist.
 - There is no weather feed. The bot reacts to a cyclone warning the farmer mentions and never claims a forecast.
 - The voice note is at most 150 characters, plus the farmer's name. Code cuts it at a sentence, and always adds "wear
   gloves and a mask" to a spray. The product, dose, days between sprays, days before harvest and full safety are in the text.
@@ -112,3 +120,4 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 
 [tests/test_memory.py](tests/test_memory.py) is the brief's test: write, wait, find it in the briefing, erase.
 [tests/test_journey.py](tests/test_journey.py) runs the ten-day story.
+[tests/test_storm_live.py](tests/test_storm_live.py) checks that the plot that flooded before is named first.

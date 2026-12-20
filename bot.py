@@ -18,6 +18,7 @@ import memory
 import photo
 import speech
 import state
+import storm
 
 log = logging.getLogger("bot")
 KEYS = ("GENIFFY_API_KEY", "TELEGRAM_BOT_TOKEN", "SARVAM_API_KEY", "GEMINI_API_KEY")
@@ -252,12 +253,13 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         today, name = state.today(user), state.profile(user)["name"]
         if (name is None or _about_name(words)) and await _hear_name(chat, user, words, name, today):
             return
-        notes, memory_ok = await _recall(chat, user, words)
+        notes, memory_ok = await _recall(chat, user, _cue(words))
         hinted = to_confirm.pop(user, None)
         try:
-            answer = await chat.step(advisor.advise(notes, words, today, memory_ok,
-                                                    photo.confirm_note(hinted) if hinted else "",
-                                                    plot_names=_plot_names(user)))
+            answer = await _storm_plan(chat, user, words, notes, memory_ok, today)
+            answer = answer or await chat.step(advisor.advise(notes, words, today, memory_ok,
+                                                              photo.confirm_note(hinted) if hinted else "",
+                                                              plot_names=_plot_names(user)))
         except advisor.GeminiOffline:
             answer = None
             if hinted:
@@ -277,15 +279,29 @@ async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         if not jpeg:
             return
         caption, today = (message.caption or "").strip(), state.today(user)
-        notes, memory_ok = await _recall(chat, user, caption or "crop disease on the plot, last spray, plot size")
+        notes, memory_ok = await _recall(chat, user, _cue(caption) or "crop disease on the plot, last spray, plot size")
         to_confirm.pop(user, None)
         try:
-            answer = await _judge_photo(chat, user, jpeg, caption, notes, memory_ok, today)
+            answer = await _storm_plan(chat, user, caption, notes, memory_ok, today)
+            answer = answer or await _judge_photo(chat, user, jpeg, caption, notes, memory_ok, today)
         except advisor.GeminiOffline:
             answer = None
         if answer and not caption:
             answer.changed, answer.plots_heard = "none", []  # a photo alone never changes what the farmer said
         await _finish(chat, user, photo.record(caption), answer, today)
+
+
+def _cue(words: str) -> str:
+    """What to look up in memory. A storm needs past damage and every plot, whatever the farmer's exact words."""
+    return f"{storm.CUE}\n{words}" if storm.mentioned(words) else words
+
+
+async def _storm_plan(chat: Exchange, user: int, words: str, notes: str, memory_ok: bool,
+                      today: date) -> advisor.Answer | None:
+    """The plan for a storm the farmer says is coming. It never includes a spray. None for everything else."""
+    if not storm.mentioned(words):
+        return None
+    return await chat.step(storm.prepare(notes, words, today, memory_ok, _plot_names(user)))
 
 
 async def _judge_photo(chat: Exchange, user: int, jpeg: bytes, caption: str, notes: str, memory_ok: bool,
@@ -362,7 +378,8 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
     """Send the answer, or say the network failed if there is none. Either way, keep the farmer's words."""
     try:
         if answer:
-            await _add_farmer_words(chat, user, answer.sprayed)
+            for record in (answer.sprayed, answer.flooded):
+                await _add_farmer_words(chat, user, record)
             await _speak_and_write(chat, _named(user, answer.voice(today)), _named(user, answer.text(today)))
         else:
             await chat.network_problem()
@@ -371,13 +388,13 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
         await _save(chat, user, words, answer, today)
 
 
-async def _add_farmer_words(chat: Exchange, user: int, spray: advisor.SprayRecord | None) -> None:
-    """When the farmer asks about a past spray, show what they said then, in their own words."""
-    if spray and not spray.words:
+async def _add_farmer_words(chat: Exchange, user: int, record: advisor.Record | None) -> None:
+    """When an answer rests on a past spray or flood, show what they said then, in their own words."""
+    if record and not record.words:
         try:
-            spray.words = await chat.step(asyncio.to_thread(memory.farmer_words, user, spray.fact)) or ""
+            record.words = await chat.step(asyncio.to_thread(memory.farmer_words, user, record.fact)) or ""
         except GeniffyError:
-            pass  # the medicine's name is still shown if it is known
+            pass  # the answer stands without the quote
 
 
 async def _photo(chat: Exchange) -> bytes | None:

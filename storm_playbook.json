@@ -1,0 +1,52 @@
+{
+  "note": "What to do before a storm, in this order. Code picks the steps; Gemini may only reword do_bn and is refused if it breaks must_say. NOT yet reviewed by an agronomist. A null source means this is the project's own rule and no official advisory was found for it.",
+  "near_harvest_days": 10,
+  "near_harvest_source": null,
+  "steps": [
+    {
+      "id": "drain",
+      "use_when": "always",
+      "names_plots": true,
+      "do_en": "Clear the drains so that rainwater can leave. Start with the plot that flooded before or lies low.",
+      "do_bn": "জল বেরোনোর নালা পরিষ্কার করে খুলে দিন।",
+      "must_say": ["নালা|নালি|জল"],
+      "source": "ICAR-CRRI agro-advisory, November 2025 (cyclone Montha). Starting with low-lying plots is the project's own rule.",
+      "source_url": "https://icar-crri.in/wp-content/uploads/2025/10/AAS_Nov_2025_I_English.pdf",
+      "source_quote": "Keep the drainage channels open in non-matured rice crop to drain out the excess water from standing rice fields to minimise the loss due to lodging."
+    },
+    {
+      "id": "harvest",
+      "use_when": "near_harvest",
+      "names_plots": true,
+      "do_en": "If 80 percent of the grain is ripe, cut the paddy before the storm and keep it covered in a safe place.",
+      "do_bn": "ধান আশি ভাগ পেকে গেলে ঝড়ের আগেই কেটে নিরাপদ জায়গায় ঢেকে রাখুন।",
+      "must_say": ["আশি|৮০", "পাক|পেকে", "কেটে|কাট"],
+      "source": "AMFU Nadia (BCKV and IMD), 22.10.2024; keeping it covered is from ICAR-CRRI, November 2025",
+      "source_url": "https://mail.bckv.edu.in/images/weather/241022-AAS-Nadia.pdf",
+      "source_quote": "In view of heavy rainfall forecast, harvest 80% matured crop immediately."
+    },
+    {
+      "id": "delay",
+      "use_when": "always",
+      "names_plots": false,
+      "do_en": "No spray and no fertiliser now, nor until 48 hours after the storm has stopped.",
+      "do_bn": "ঝড় থামার ৪৮ ঘণ্টা পর পর্যন্ত স্প্রে বা সার দেবেন না।",
+      "say_bn": "ঝড় থামার ৪৮ ঘণ্টা পর পর্যন্ত স্প্রে-সার নয়।",
+      "must_say": ["(?:৪৮|আটচল্লিশ)\\s*ঘ", "থাম|কাট|শেষ", "পর", "স্প্রে|ওষুধ", "সার", "দেবেন না|করবেন না|বন্ধ রাখ"],
+      "source": "IMD agromet case study, cyclone Montha, October 2025. The 48 hours is the project's own rule.",
+      "source_url": "https://mausam.imd.gov.in/imd_latest/contents/agromet/states/Andhra_Pradesh/Chapter3.pdf",
+      "source_quote": "Avoidance of fertilizer and pesticide application during the cyclone period."
+    },
+    {
+      "id": "storage",
+      "use_when": "always",
+      "names_plots": false,
+      "do_en": "Keep seed and fertiliser in a dry, raised, covered place.",
+      "do_bn": "বীজ আর সার শুকনো উঁচু জায়গায় ঢেকে রাখুন।",
+      "must_say": ["বীজ", "সার", "উঁচু|শুকনো|নিরাপদ"],
+      "source": null,
+      "source_url": null,
+      "source_quote": null
+    }
+  ]
+}

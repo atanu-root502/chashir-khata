@@ -71,7 +71,7 @@ def test_the_farmers_sentence_is_looked_up_and_a_failure_is_harmless(monkeypatch
     space = SimpleNamespace(search=lambda *_, **__: [SimpleNamespace(id=1, text=FACT)],
                             memories=SimpleNamespace(get=lambda _: quote))
     monkeypatch.setattr(memory, "space_for", lambda _: space)
-    chat, spray = bot.Exchange(None), advisor.SprayRecord(date(2026, 9, 10), FACT, NAME)
+    chat, spray = bot.Exchange(None), advisor.Record(date(2026, 9, 10), FACT, NAME)
     asyncio.run(bot._add_farmer_words(chat, 1, spray))
     assert spray.words == WORDS
 

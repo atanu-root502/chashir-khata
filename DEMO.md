@@ -20,3 +20,13 @@ Each answer is a short voice note, then a text with the details. Use synthetic f
 11. `/memory` shows everything it knows, the medicine included.
 12. Say: "আমার নাম আসলে সুশীল কুমার বিশ্বাস।" Then `/profile` shows the new name and the plot.
 13. `/forget`, then confirm. It erases the memory and the profile.
+
+## Optional: the storm step (about 40 seconds more)
+
+Do the first part on day one, before step 8, so that Geniffy learns it during the same 1-minute wait.
+
+- After step 7, still on `/date 2026-09-10`, say: "আমার রাস্তার পাশের এক বিঘা জমিতেও স্বর্ণ ধান।" Then say: "গত বছর আইলায়
+  নদীর ধারের জমি ডুবে গিয়েছিল". The second plot is there so that you can see which one comes first.
+- After step 11, on `/date 2026-09-20`, say: "ঝড়ের খবর শুনেছি". The bot names the **riverside plot first**, because memory
+  says it flooded, and quotes your own sentence about Aila. The text lists the steps in order: open the drains, cut
+  paddy that is ripe, no spray or fertiliser until 48 hours after the storm, keep seed and fertiliser dry.

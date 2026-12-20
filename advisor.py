@@ -82,8 +82,8 @@ class BadAnswer(ValueError):
 
 
 @dataclass
-class SprayRecord:
-    """A spray the farmer reported earlier, read from memory by code."""
+class Record:
+    """Something the farmer reported earlier, such as a spray or a flood, read from memory by code."""
     day: date  # when they said it
     fact: str  # the line in memory
     medicine_bn: str = ""  # set only when the line names exactly one agronomy.json product
@@ -102,7 +102,9 @@ class Answer:
     plots_heard: list[dict] = field(default_factory=list)  # for the profile: name, size, unit, crop
     speak: str = ""  # Gemini's short version, to be heard
     from_photo: bool = False
-    sprayed: SprayRecord | None = None  # when the farmer asks about a past spray
+    sprayed: Record | None = None  # when the farmer asks about a past spray
+    flooded: Record | None = None  # the flood or damage a storm plan is based on
+    plan: list[str] = field(default_factory=list)  # a storm plan's steps, for the text
 
     def voice(self, today: date) -> str:
         """What is spoken: the diagnosis, the next step and the safety reminder, at most MAX_SPOKEN characters."""
@@ -125,6 +127,9 @@ class Answer:
         if (s := self.sprayed) and (s.medicine_bn or s.words):
             lines.append(f"📒 আপনার খাতায়, {bengali_day(s.day, today)}: "
                          + " ".join(x for x in (s.medicine_bn and f"{s.medicine_bn}।", s.words and f"“{s.words}”") if x))
+        if self.flooded and self.flooded.words:
+            lines.append(f"📒 আপনার খাতায়, {bengali_day(self.flooded.day, today)}: “{self.flooded.words}”")
+        lines += self.plan
         if t := self.treatment:
             gap = (f"আবার স্প্রে দরকার হলে অন্তত {bengali_number(t['interval_days'])} দিন পরে।" if t["interval_days"] else
                    "আবার স্প্রে দরকার মনে হলে আগে কৃষি দপ্তরের কর্মীকে জিজ্ঞেস করুন।")
@@ -217,7 +222,7 @@ Answer in simple everyday Bengali. Be warm and brief. advice is read as text; sp
   then use what the farmer says now to judge the result.
 - Use only facts from memory or from the farmer's words. If a needed fact is missing, say you don't know it.
 - You have no weather feed. Never claim a forecast. If the farmer mentions a storm, cyclone or heavy rain: no spraying
-  before it, clear the drains, harvest grain that is ripe, and note damage plot by plot afterwards.
+  before it nor within 48 hours after it stops, clear the drains, harvest grain that is ripe, and note damage plot by plot.
 - Always end with exactly one next step and the date to do it.
 - Do not greet the farmer or use their name; the app does that.
 
@@ -356,19 +361,33 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
 _MEMORY_LINE = re.compile(r'^- (?:The user: ")?\[(\d{4}-\d\d-\d\d)\] (.+?)"?$', re.M)
 
 
-def _spray_record(picked: str, memory: str, today: date) -> SprayRecord | None:
-    """Gemini only points at a line. It counts if it really is in memory and is about a spray; code reads the rest."""
-    picked = re.sub(r'^(?:- )?(?:The user: "?)?(?:\[[\d-]+\] )?', "", unicodedata.normalize("NFC", picked).strip()).strip('" ')
-    for day, fact in _MEMORY_LINE.findall(unicodedata.normalize("NFC", memory)):
-        if len(picked) < 10 or picked not in fact or not re.search(r"spray|স্প্রে", fact, re.I):
-            continue
-        if (said := _day({"day": day}, "day")) > today:
-            continue
-        named = set(re.findall(r"[a-z]+(?:azole|strobin|carb|zeb|thrin|phos|mycin|cloprid|azim|fuzate)\b", fact.lower()))
-        medicine = next((t["product_bn"] for t in TREATMENTS.values()
-                         if named == set(re.findall(r"[a-z]{5,}", t["product"].lower())) or t["product_bn"] in fact), "")
-        return SprayRecord(said, fact, medicine, fact if re.search(r"[\u0980-\u09ff]", fact) else "")
+def find_line(picked: str, memory: str, today: date) -> Record | None:
+    """Gemini only points at a line. It counts if it really is in memory; a line without a date is from today."""
+    prefix = r'^(?:- )?(?:The user: "?)?(?:\[[\d-]+\] )?'
+    picked = re.sub(prefix, "", unicodedata.normalize("NFC", picked).strip()).strip('" ')
+    if len(picked) < 10:
+        return None
+    memory = unicodedata.normalize("NFC", memory)
+    for day, fact in _MEMORY_LINE.findall(memory):
+        if picked in fact and (said := _day({"day": day}, "day")) <= today:
+            return Record(said, fact, words=fact if re.search(r"[\u0980-\u09ff]", fact) else "")
     return None
+
+
+def _spray_record(picked: str, memory: str, today: date) -> Record | None:
+    record = find_line(picked, memory, today)
+    if record is None or not re.search(r"spray|স্প্রে", record.fact, re.I):
+        return None
+    t = product_in(record.fact)
+    record.medicine_bn = t["product_bn"] if t else ""
+    return record
+
+
+def product_in(fact: str) -> dict | None:
+    """The agronomy.json entry whose product this names, whole and alone."""
+    named = set(re.findall(r"[a-z]+(?:azole|strobin|carb|zeb|thrin|phos|mycin|cloprid|azim|fuzate)\b", fact.lower()))
+    return next((t for t in TREATMENTS.values()
+                 if named == set(re.findall(r"[a-z]{5,}", t["product"].lower())) or t["product_bn"] in fact), None)
 
 
 def _plots_heard(raw: dict) -> list[dict]:
