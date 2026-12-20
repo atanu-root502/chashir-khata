@@ -65,6 +65,50 @@ floods and all plots. Gemini points at the memory lines and may reword the steps
 left out, puts the plots that flooded or lie low first, and picks the steps from [storm_playbook.json](storm_playbook.json). No spray is ever advised in
 that answer. The farmer's own storm reports are saved like everything else they say.
 
+## Guardrails
+
+Everything a farmer sends and everything they get passes through [guardrails.py](guardrails.py). The tests are in
+[tests/test_guardrails.py](tests/test_guardrails.py) unless another file is named.
+
+| Rule | Where | Test |
+|---|---|---|
+| **Input** | | |
+| Nothing is read, sent on or stored before consent | `may_process` | `test_the_consent_gate_comes_before_everything` |
+| Text and captions at most 500 characters | `MAX_TEXT` | `test_long_text_is_refused_and_not_stored` |
+| Voice notes at most 30 seconds | `MAX_VOICE` | `test_voice_notes_are_at_most_30_seconds` |
+| Control and hidden characters removed; a line break can't fake a memory line | `clean` | `test_control_and_hidden_characters_are_removed_...`, `test_a_line_break_cannot_fake_...` |
+| Phone numbers, 12-digit IDs and emails replaced before Gemini and before `remember()` | `redact` | `test_phone_numbers_ids_and_emails_are_redacted`, `test_private_numbers_never_reach_gemini_or_geniffy` |
+| "Ignore previous instructions" and the like are noticed and stay plain farmer words | `is_injection`, `farmer_words` | `test_instructions_for_the_model_...`, `test_an_injection_is_answered_as_farm_talk_...` |
+| Off-topic or abusive: polite Bengali redirect, nothing stored | `is_off_topic`, `is_abuse` | `test_off_topic_messages_get_a_polite_redirect_...` |
+| Memory goes to Gemini only inside `<memory>` tags, as notes | `memory_notes` | `test_memory_always_reaches_gemini_inside_memory_tags_as_notes` |
+| **Output** | | |
+| Gemini's JSON is checked against its schema | `validate` | `test_json_that_does_not_fit_the_schema_is_refused` |
+| No chemical name or amount in Gemini's words; code adds them from `agronomy.json` | `check_model_text` | `test_the_model_may_not_name_...`, [test_advisor.py](tests/test_advisor.py) |
+| No banned pesticide, in Gemini's words, in a reply, or in `agronomy.json` | `banned`, [banned_pesticides.json](banned_pesticides.json) | `test_every_banned_name_is_found_...`, `test_the_bot_does_not_start_with_a_banned_product` |
+| No second spray too soon, none near harvest | [guard.py](guard.py) | [test_guard.py](tests/test_guard.py) |
+| Voice note at most 150 characters, name and apology included | `voice` | `test_the_whole_voice_note_is_at_most_150_characters_...` |
+| Replies are in Bengali script | `is_bengali`, `outgoing` | `test_only_bengali_script_counts_as_bengali` |
+| Every reply to a message ends with one next step and its date | `ends_with_step`, `fill_next_step` | `test_a_missing_next_step_or_date_gets_the_default`, `test_every_kind_of_answer_ends_with_the_step` |
+| Nothing skips the last check | `outgoing` | `test_everything_sent_to_telegram_goes_through_the_last_check` |
+
+What they do not cover:
+
+- Sarvam hears the original voice note. Private numbers are removed from its transcript, before any other service sees it.
+- Gemini decides what is off-topic, but a message with a farm word such as "জমি" or "ধান" is never turned away.
+- Command answers and short notices ("send it again") have no dated step.
+- `/memory` is a translation of the farmer's own diary, so it may name a medicine they said they used.
+- The banned list is the government's list of 31.03.2024, read from a trade-press copy because the official file could not
+  be downloaded. Check it against the official one before real use.
+
+## Low bandwidth
+
+- `/lite` sends text only. The choice is kept in the profile. A long spray answer is about 2 KB of text.
+- Voice notes are mono Opus at 24 kbps. Measured on a real reply: 27 KB for 9.4 seconds, or 2.9 KB a second, so
+  **a 15-second reply is about 43 KB**.
+- The bot resizes photos to at most 1280 pixels before uploading them to Gemini: test images of 2 to 9 MB became 0.2 to 0.45 MB.
+  This saves the bot's upload. On the farmer's side, send a leaf as a photo and not as a file, so that Telegram shrinks it on the phone.
+- The log has the size of every reply and resized photo, never their content. Telegram's own overhead is not counted.
+
 ## Where Geniffy is used
 
 All Geniffy code is in [memory.py](memory.py). Each farmer has their own space, `user_<telegram_user_id>`.
@@ -84,7 +128,7 @@ The briefing goes into the prompt inside `<memory>` tags, as notes and not instr
 Geniffy errors are logged with their X-Request-ID.
 
 [state.py](state.py) keeps one small row per farmer in a local SQLite file: name, consent, demo date, when they were last
-here, and their plots. It is only a cache for `/profile`; Geniffy is the memory, and advice never uses a size or crop from the
+here, whether they chose `/lite`, and their plots. It is only a cache for `/profile`; Geniffy is the memory, and advice never uses a size or crop from the
 cache. `/forget` erases both.
 
 ## Run it
@@ -106,7 +150,7 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 
 ## Commands
 
-`/start` consent · `/memory` what it remembers · `/profile` name and plots · `/forget` erase everything · `/date YYYY-MM-DD` demo clock (`/date off` for the real date)
+`/start` consent · `/memory` what it remembers · `/profile` name and plots · `/lite` text only, no voice (send it again to undo) · `/forget` erase everything · `/date YYYY-MM-DD` demo clock (`/date off` for the real date)
 
 ## Safety
 
@@ -128,7 +172,7 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 - The storm steps link their sources too, where one was found. **The 48-hour wait, starting with low plots, the 10-day
   harvest window and the seed and fertiliser storage step are this project's own rules**, also not reviewed by an agronomist.
 - There is no weather feed. The bot reacts to a cyclone warning the farmer mentions and never claims a forecast.
-- The voice note is at most 150 characters, plus the farmer's name. Code cuts it at a sentence, and always adds "wear
+- The voice note is at most 150 characters in all. Code cuts it at a sentence, and always adds "wear
   gloves and a mask" to a spray. The product, dose, days between sprays, days before harvest and full safety are in the text.
 - If speech fails, the answer still comes as text. If memory fails, no spray is advised.
 - On a bad network the bot asks the farmer to wait, once per message, and tries again. If there is still no answer, it
@@ -144,4 +188,5 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 [tests/test_memory.py](tests/test_memory.py) is the brief's test: write, wait, find it in the briefing, erase.
 [tests/test_journey.py](tests/test_journey.py) runs the ten-day story.
 [tests/test_storm_live.py](tests/test_storm_live.py) checks that the plot that flooded before is named first.
+[tests/test_guardrails_live.py](tests/test_guardrails_live.py) checks off-topic talk, an injection and the size of a real reply.
 [tests/test_guard_live.py](tests/test_guard_live.py) checks a spray that is too soon, another plot, and a near harvest.

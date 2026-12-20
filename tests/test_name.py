@@ -70,7 +70,8 @@ def test_the_name_is_saved_as_a_farmer_fact_and_greeted(world, by_voice):
     file = SimpleNamespace(download_as_bytearray=AsyncMock(return_value=bytearray(b"ogg")))
     voice = SimpleNamespace(duration=2, get_file=AsyncMock(return_value=file)) if by_voice else None
     reply = send(None if by_voice else "সুশীল বিশ্বাস", voice=voice)
-    assert reply == spoken() == bot.NAME_HEARD.format("সুশীল বিশ্বাস")
+    assert spoken() == bot.NAME_HEARD.format("সুশীল বিশ্বাস")
+    assert reply == f"ধন্যবাদ, সুশীল বিশ্বাস!\n\n👉 পরের কাজ: আজ, ১ ডিসেম্বর, {bot.TELL_ME}"
     assert world.calls == [("remember", "আমার নাম সুশীল বিশ্বাস।", DAY)] and state.profile(USER)["name"] == "সুশীল বিশ্বাস"
     bot.advisor.advise.assert_not_awaited()
 
@@ -107,7 +108,8 @@ def test_a_changed_name_corrects_geniffy_and_the_profile(world):
     send("সুশীল বিশ্বাস")
     world.calls.clear()
     world.heard = advisor.NameHeard("সুশীল কুমার বিশ্বাস")
-    assert send("আমার নাম আসলে সুশীল কুমার বিশ্বাস") == bot.NAME_CHANGED.format("সুশীল কুমার বিশ্বাস")
+    assert send("আমার নাম আসলে সুশীল কুমার বিশ্বাস").startswith(bot.NAME_CHANGED.format("সুশীল কুমার বিশ্বাস"))
+    assert spoken() == bot.NAME_CHANGED.format("সুশীল কুমার বিশ্বাস")
     assert world.calls == [("correct", "সুশীল বিশ্বাস", "সুশীল কুমার বিশ্বাস", DAY), ("remember", "আমার নাম সুশীল কুমার বিশ্বাস।", DAY)]
     assert state.profile(USER)["name"] == "সুশীল কুমার বিশ্বাস"
 

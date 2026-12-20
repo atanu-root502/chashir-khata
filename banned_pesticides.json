@@ -1,0 +1,22 @@
+{
+  "note": "Pesticides the bot may never name or advise. Names only; not legal advice.",
+  "source": "Government of India (DPPQ&S, CIB&RC) list of banned, refused and restricted pesticides as on 31.03.2024, read from a trade-press copy because the official file could not be downloaded. Older entries also appear in the NIPHM rice IPM package, Annexure VI (2014).",
+  "source_url": "https://www.global-agriculture.com/crop-protection/india-pesticide-ban-list-2025-complete-details-of-banned-restricted-and-refused-agrochemicals/",
+  "banned": [
+    "Alachlor", "Aldicarb", "Aldrin", "Benzene Hexachloride", "BHC", "Benomyl", "Calcium Cyanide", "Captafol", "Carbaryl",
+    "Chlorbenzilate", "Chlordane", "Chlorofenvinphos", "Copper Acetoarsenite", "Diazinon", "Dibromochloropropane",
+    "Dichlorvos", "Dichlorovos", "DDVP", "Dicofol", "Dieldrin", "Dinocap", "Endosulfan", "Endrin", "Ethyl Mercury Chloride",
+    "Ethyl Parathion", "Ethylene Dibromide", "Fenarimol", "Fenthion", "Heptachlor", "Lindane", "Linuron", "Maleic Hydrazide",
+    "Menazon", "Methomyl", "Methoxy Ethyl Mercury Chloride", "Methyl Parathion", "Metoxuron", "Nicotine Sulfate", "Nitrofen",
+    "Paraquat Dimethyl Sulphate", "Pentachloro Nitrobenzene", "Pentachlorophenol", "Phenyl Mercury Acetate", "Phorate",
+    "Phosphamidon", "Sodium Cyanide", "Sodium Methane Arsonate", "Tetradifon", "Thiometon", "Toxaphene", "Triazophos",
+    "Tridemorph", "Trichloroacetic Acid", "Trichlorfon"
+  ],
+  "not_for_crops": ["DDT", "Monocrotophos"],
+  "not_for_crops_note": "DDT is allowed only for public health. Monocrotophos 36% SL is being phased out and is banned on vegetables. Both are refused here for every crop.",
+  "bengali": [
+    "অ্যালডিকার্ব", "অলড্রিন", "অ্যালড্রিন", "বিএইচসি", "বেনোমিল", "কার্বারিল", "কার্বারাইল", "ক্যাপ্টাফল", "ক্লোরডেন", "ডায়াজিনন", "ডাইক্লোরভস",
+    "ডিডিভিপি", "ডাইকোফল", "ডিলড্রিন", "ডাইনোক্যাপ", "এন্ডোসালফান", "এনডোসালফান", "এন্ড্রিন", "প্যারাথিয়ন", "ফেনথিয়ন", "হেপ্টাক্লোর", "লিন্ডেন",
+    "মিথোমিল", "ফোরেট", "ফসফামিডন", "ট্রায়াজোফস", "ট্রাইক্লোরফন", "ডিডিটি", "মনোক্রোটোফস"
+  ]
+}

@@ -15,6 +15,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 import advisor
 import guard
+import guardrails
 import memory
 import photo
 import speech
@@ -40,6 +41,7 @@ ASK_NAME = ("ধন্যবাদ! আপনার নাম কী?\n\n🎤 �
             "এটি পরীক্ষামূলক, তাই মনগড়া নাম দিন।")
 NAME_HEARD = "ধন্যবাদ, {}! এবার মাইক চেপে বলুন: কোন জমিতে কী ফসল, আর কী সমস্যা।"
 NAME_CHANGED = "ঠিক আছে, {}। নামটা ঠিক করে নিলাম।"
+TELL_ME = "মাইক চেপে বলুন: কোন জমিতে কী ফসল, আর কী সমস্যা।"
 DECLINED = "ঠিক আছে, কিছুই জমা রাখব না। মত বদলালে /start লিখুন।"
 ASK_CONSENT = "আগে আপনার অনুমতি দরকার। /start লিখুন।"
 TOO_LONG = "একটু ছোট করে বলুন, ৩০ সেকেন্ডের মধ্যে। 🎤"
@@ -54,6 +56,9 @@ TRY_LATER = "খাতা এখন খোলা যাচ্ছে না। �
 FORGET_ASK = "আপনার সব কথা চিরকালের মতো মুছে যাবে। মুছে দেব?"
 FORGOTTEN = "সব মুছে দিয়েছি। আবার শুরু করতে /start লিখুন।"
 KEPT = "ঠিক আছে, কিছু মুছিনি।"
+LITE_ON = "📄 সাশ্রয়ী মোড চালু হলো। এখন থেকে শুধু লেখা পাঠাব, ভয়েস নয়। ভয়েস ফেরাতে আবার /lite লিখুন।"
+LITE_OFF = "🔊 সাশ্রয়ী মোড বন্ধ হলো। এখন থেকে ভয়েস আর লেখা দুটোই পাঠাব।"
+NO_BENGALI_NOTES = "খাতা খুলেছি, কিন্তু এখন বাংলায় লিখে দিতে পারছি না। একটু পরে আবার /memory লিখুন।"
 
 
 def _buttons(yes: str, no: str, action: str) -> InlineKeyboardMarkup:
@@ -71,8 +76,10 @@ class Exchange:
     Used with "async with", it also keeps the "recording" status showing until done().
     """
 
-    def __init__(self, message, action: ChatAction = ChatAction.RECORD_VOICE, can_be_late: bool = True) -> None:
-        self.message, self.action, self.can_be_late = message, action, can_be_late
+    def __init__(self, message, action: ChatAction = ChatAction.RECORD_VOICE, can_be_late: bool = True,
+                 lite: bool = False) -> None:
+        self.message, self.can_be_late, self.lite = message, can_be_late, lite  # lite: text only, no voice note
+        self.action = ChatAction.TYPING if lite else action
         self.told = False
         self.tasks: list[asyncio.Task] = []  # background messages, stopped once the answer is out
 
@@ -102,7 +109,7 @@ class Exchange:
             return
         self.told = True
         try:
-            await self.message.reply_text(PLEASE_WAIT)
+            await self.message.reply_text(guardrails.outgoing(PLEASE_WAIT))
         except TelegramError as e:  # never lose the answer over this
             log.warning("could not send the wait message: %s", type(e).__name__)
 
@@ -128,19 +135,21 @@ class Exchange:
             await self.please_wait()
             await asyncio.sleep(RETRY_WAIT)
 
-    def with_apology(self, text: str) -> str:
-        late = self.can_be_late and datetime.now(timezone.utc) - self.message.date > LATE
-        return f"{SORRY_LATE}। {text}" if late else text
+    def apology(self) -> str:
+        return SORRY_LATE if self.can_be_late and datetime.now(timezone.utc) - self.message.date > LATE else ""
 
-    async def say(self, text: str, **extra) -> None:
+    def with_apology(self, text: str) -> str:
+        return f"{SORRY_LATE}। {text}" if self.apology() else text
+
+    async def say(self, text: str, diary: bool = False, **extra) -> None:
         try:
-            await self.twice(lambda: self.message.reply_text(self.with_apology(text), **extra))
+            await self.twice(lambda: self.message.reply_text(guardrails.outgoing(self.with_apology(text), diary), **extra))
         except Offline:
             await self.network_problem()
 
     async def network_problem(self) -> None:
         try:
-            await self.twice(lambda: self.message.reply_text(self.with_apology(NETWORK_PROBLEM)))
+            await self.twice(lambda: self.message.reply_text(guardrails.outgoing(self.with_apology(NETWORK_PROBLEM))))
         except Offline:
             log.error("the farmer could not be told about the network problem")
 
@@ -183,7 +192,7 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
 
     async def show() -> None:
         try:
-            await query.edit_message_text(reply)
+            await query.edit_message_text(guardrails.outgoing(reply))
         except BadRequest as e:
             if "not modified" not in str(e).lower():  # that means an earlier try did arrive
                 raise
@@ -196,7 +205,7 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
 async def show_memory(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user.id
     async with Exchange(update.message, ChatAction.TYPING) as chat:
-        if not state.has_consent(user):
+        if not guardrails.may_process(user):
             await chat.say(ASK_CONSENT)
             return
         try:
@@ -204,8 +213,8 @@ async def show_memory(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         except GeniffyError:
             await chat.say(TRY_LATER)
             return
-        shown = await chat.step(advisor.in_bengali(notes)) or notes
-        await chat.say(_named(user, f"আপনার খাতায় যা আছে:\n\n{shown}", "📒 ")[:4000])
+        shown = await chat.step(advisor.in_bengali(notes))
+        await chat.say(_named(user, f"আপনার খাতায় যা আছে:\n\n{shown}", "📒 ") if shown else NO_BENGALI_NOTES, diary=True)
 
 
 async def show_profile(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -225,7 +234,20 @@ def _profile_text(profile: dict) -> str:
         lines.append(f"🌾 {plot['name']}: " + (", ".join(x for x in (size, plot["crop"]) if x) or "আর কিছু জানি না"))
     if not profile["plots"]:
         lines.append("জমি: এখনও জানি না। কোন জমি কত বিঘা, কী ফসল, বলুন।")
+    if profile["lite"]:
+        lines.append("📄 সাশ্রয়ী মোড চালু: শুধু লেখা, ভয়েস নয়।")
     return "\n".join([*lines, "", "সব কথা দেখতে /memory, সব মুছতে /forget।"])
+
+
+async def toggle_lite(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    """Text only, for weak or costly connections. Writing /lite again brings the voice back."""
+    chat, user = Exchange(update.message), update.effective_user.id
+    if not guardrails.may_process(user):
+        await chat.say(ASK_CONSENT)
+        return
+    on = not state.is_lite(user)
+    state.set_lite(user, on)
+    await chat.say(LITE_ON if on else LITE_OFF)
 
 
 async def set_date(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -243,8 +265,8 @@ async def set_date(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     """One turn: listen, recall, advise, speak, then save the farmer's own words."""
     user = update.effective_user.id
-    async with turn[user], Exchange(update.message) as chat:
-        if not state.has_consent(user):
+    async with turn[user], Exchange(update.message, lite=state.is_lite(user)) as chat:
+        if not guardrails.may_process(user):
             await chat.say(ASK_CONSENT)
             return
         state.touch(user)
@@ -252,6 +274,9 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         if not words:
             return
         today, name = state.today(user), state.profile(user)["name"]
+        if guardrails.is_abuse(words):
+            await _finish(chat, user, words, advisor.off_topic(today), today)
+            return
         if (name is None or _about_name(words)) and await _hear_name(chat, user, words, name, today):
             return
         notes, memory_ok = await _recall(chat, user, _cue(words))
@@ -271,15 +296,18 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
 async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     """One photo turn: look, then advise, ask to confirm, or ask for a better photo. The photo is never kept."""
     message, user = update.message, update.effective_user.id
-    async with turn[user], Exchange(message) as chat:
-        if not state.has_consent(user):
+    async with turn[user], Exchange(message, lite=state.is_lite(user)) as chat:
+        if not guardrails.may_process(user):
             await chat.say(ASK_CONSENT)
             return
         state.touch(user)
+        caption, today = guardrails.clean(message.caption or ""), state.today(user)
+        if len(caption) > guardrails.MAX_TEXT:
+            await chat.say(guardrails.TEXT_TOO_LONG)
+            return
         jpeg = await _photo(chat)
         if not jpeg:
             return
-        caption, today = (message.caption or "").strip(), state.today(user)
         notes, memory_ok = await _recall(chat, user, _cue(caption) or "crop disease on the plot, last spray, plot size")
         to_confirm.pop(user, None)
         try:
@@ -359,8 +387,10 @@ async def _hear_name(chat: Exchange, user: int, words: str, known: str | None, t
         state.set_name(user, heard.name)  # after Geniffy, so the cache never knows more than the memory
     if heard.more:
         return False
-    reply = (NAME_CHANGED if known and known != heard.name else NAME_HEARD).format(heard.name)
-    await _speak_and_write(chat, reply, reply)
+    changed = known and known != heard.name
+    written = NAME_CHANGED.format(heard.name) if changed else f"ধন্যবাদ, {heard.name}!"
+    step = f"{guardrails.NEXT} {advisor.bengali_day(today, today)}, {TELL_ME}"
+    await _speak_and_write(chat, (NAME_CHANGED if changed else NAME_HEARD).format(heard.name), f"{written}\n\n{step}", today)
     return True
 
 
@@ -383,7 +413,8 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
             answer = await _guarded(chat, user, words, notes, answer, today)
             for record in (answer.sprayed, answer.flooded):
                 await _add_farmer_words(chat, user, record)
-            await _speak_and_write(chat, _named(user, answer.voice(today)), _named(user, answer.text(today)))
+            await _speak_and_write(chat, answer.voice(today), _named(user, answer.text(today)), today,
+                                   (state.profile(user) or {}).get("name") or "")
         else:
             await chat.network_problem()
     finally:
@@ -424,7 +455,9 @@ async def _photo(chat: Exchange) -> bytes | None:
     if image is None:
         return None
     try:
-        return await chat.step(photo.shrink(image))
+        small = await chat.step(photo.shrink(image))
+        log.info("photo resized: %s to %s", guardrails.size(image), guardrails.size(small))
+        return small
     except photo.PhotoError as e:
         log.error("photo unreadable: %s", e)
         await chat.say(PHOTO_UNREADABLE)
@@ -445,15 +478,19 @@ async def _download(chat: Exchange, file) -> bytes | None:
 async def _words(chat: Exchange) -> str | None:
     message = chat.message
     if message.text:
-        return message.text.strip()
-    if message.voice.duration > speech.MAX_SECONDS:
+        words = guardrails.clean(message.text)
+        if not words or len(words) > guardrails.MAX_TEXT:
+            await chat.say(guardrails.TEXT_TOO_LONG if words else NOT_HEARD)
+            return None
+        return words
+    if message.voice.duration > guardrails.MAX_VOICE:
         await chat.say(TOO_LONG)
         return None
     ogg = await _download(chat, message.voice)
     if ogg is None:
         return None
     try:
-        words = await chat.twice(lambda: speech.transcribe(ogg))
+        words = guardrails.clean(await chat.twice(lambda: speech.transcribe(ogg)))
     except Offline:
         await chat.network_problem()
         return None
@@ -465,16 +502,22 @@ async def _words(chat: Exchange) -> str | None:
     return words
 
 
-async def _speak_and_write(chat: Exchange, spoken: str, written: str) -> None:
-    try:
-        ogg = await chat.twice(lambda: speech.speak(chat.with_apology(spoken)))
-        await chat.twice(lambda: chat.message.reply_voice(ogg))
-    except (speech.SpeechError, Offline) as e:
-        log.error("voice reply failed: %s", e)
+async def _speak_and_write(chat: Exchange, spoken: str, written: str, today: date, name: str = "") -> None:
+    """Send a reply to the farmer: a voice note unless they chose /lite, then the text."""
+    written, ogg = guardrails.ends_with_step(written, advisor.default_step(today)), b""
+    if not chat.lite:
+        try:
+            ogg = await chat.twice(lambda: speech.speak(guardrails.voice(spoken, name, chat.apology())))
+            await chat.twice(lambda: chat.message.reply_voice(ogg))
+        except (speech.SpeechError, Offline) as e:
+            log.error("voice reply failed: %s", e)
+    log.info("reply size: voice %s, text %s", guardrails.size(ogg), guardrails.size(written))
     await chat.say(written)  # it holds the dose, so it goes out even when the voice note could not
 
 
 async def _save(chat: Exchange, user: int, words: str, answer: advisor.Answer | None, today: date) -> None:
+    if answer and answer.off_topic:
+        return  # it says nothing about the farm, so the diary is better without it
     try:
         if answer and answer.changed != "none" and answer.old_fact:
             fixed = await asyncio.to_thread(memory.correct, user, answer.old_fact, words, today)
@@ -505,6 +548,7 @@ COMMANDS = (  # the handlers and Telegram's command menu both come from here, so
     ("start", start, "শুরু করুন ও অনুমতি দিন"),
     ("memory", show_memory, "খাতায় কী মনে রেখেছি"),
     ("profile", show_profile, "আপনার প্রোফাইল দেখুন"),
+    ("lite", toggle_lite, "শুধু লেখা, ভয়েস ছাড়া (কম নেট)"),
     ("forget", ask_forget, "সব তথ্য মুছে ফেলুন"),
     ("date", set_date, "ডেমো তারিখ বদলান"),
 )

@@ -10,7 +10,9 @@ import advisor
 
 TODAY = date(2026, 12, 11)
 LITE, BACKUP = "gemini-3.5-flash-lite", "gemini-3.6-flash"
-GOOD = {"advice": "ক্ষেত ভালো আছে।", "next_step": "ক্ষেত আবার দেখুন", "when": "2026-12-14"}
+GOOD = {"topic": "farming", "advice": "ক্ষেত ভালো আছে।", "speak": "ক্ষেত ভালো আছে।", "next_step": "ক্ষেত আবার দেখুন",
+        "when": "2026-12-14", "treatment_id": "none", "last_spray_date": "", "harvest_date": "", "plot_acre": 0,
+        "plot_bigha": 0, "plot_katha": 0, "changed": "none", "old_fact": "", "spray_fact": "", "plots_heard": []}
 OK = httpx.Response(200, json={"steps": [{"type": "model_output", "content": [
     {"type": "text", "text": json.dumps(GOOD)}]}]})
 

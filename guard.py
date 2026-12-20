@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
 import advisor
+import guardrails
 from memory import Said
 
 TOPICS = ("sprays and medicines the farmer has put on a plot", "when the farmer will harvest or cut the paddy")
@@ -32,7 +33,7 @@ def _nfc(text: str) -> str:
 
 
 _WORD = r"[\u0980-\u09ff\u200c\u200d-]"
-_MEDICINE = rf"(?:স্প্রে|ওষুধ|ঔষধ|ঔষুধ|{advisor._CHEMICAL.pattern}){_WORD}*"
+_MEDICINE = rf"(?:স্প্রে|ওষুধ|ঔষধ|ঔষুধ|{guardrails.CHEMICAL.pattern}){_WORD}*"
 # "sprayed", "have put medicine", "was sprayed". Never "did not", "will" or "should".
 _DONE = _bengali(rf"{_MEDICINE}\s+(?:(?!{_WORD}*(?:নি|না|নাই)(?!{_WORD})){_WORD}+\s+){{0,3}}?"
                  rf"(?:কর|দি|ছিট|ছড়|মার|মের|হয়|গে){_WORD}*(?:ছি|ছে|ছেন|ছিলাম|লাম)(?!{_WORD})")

@@ -16,7 +16,8 @@ UNNAMED = "জমি"  # a plot the farmer has not named
 
 TABLE = """CREATE TABLE IF NOT EXISTS farmers (
     telegram_id INTEGER PRIMARY KEY, name TEXT, created_at TEXT NOT NULL, last_seen TEXT NOT NULL,
-    consent INTEGER NOT NULL DEFAULT 0, demo_date TEXT, plots TEXT NOT NULL DEFAULT '[]')"""
+    consent INTEGER NOT NULL DEFAULT 0, demo_date TEXT, plots TEXT NOT NULL DEFAULT '[]',
+    lite INTEGER NOT NULL DEFAULT 0)"""
 
 
 @contextmanager
@@ -33,7 +34,7 @@ def _db():
 
 
 def _upgrade(db: sqlite3.Connection) -> None:
-    """Create the table, or carry consent and the demo date over from the first version of it."""
+    """Create the table, or bring an older one up to date. Nothing that was saved is lost."""
     columns = {row[1] for row in db.execute("PRAGMA table_info(farmers)")}
     old = columns and "telegram_id" not in columns
     if old:
@@ -43,6 +44,8 @@ def _upgrade(db: sqlite3.Connection) -> None:
         db.execute("INSERT INTO farmers(telegram_id, created_at, last_seen, consent, demo_date) "
                    "SELECT id, ?, ?, COALESCE(consent, 0), day FROM farmers_v1", (_now(), _now()))
         db.execute("DROP TABLE farmers_v1")
+    elif columns and "lite" not in columns:
+        db.execute("ALTER TABLE farmers ADD COLUMN lite INTEGER NOT NULL DEFAULT 0")
 
 
 def _now() -> str:
@@ -85,6 +88,15 @@ def set_today(user_id: int, day: date | None) -> None:
 def set_name(user_id: int, name: str | None) -> None:
     """None means the bot is waiting for a name. Empty means it asked and the farmer did not give one."""
     _set(user_id, "name", name)
+
+
+def is_lite(user_id: int) -> bool:
+    """Text only, for a farmer on a weak or costly connection."""
+    return bool((profile(user_id) or {}).get("lite"))
+
+
+def set_lite(user_id: int, on: bool) -> None:
+    _set(user_id, "lite", int(on))
 
 
 def touch(user_id: int) -> None:

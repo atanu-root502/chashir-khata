@@ -41,7 +41,7 @@ def press(data):
 def test_a_new_row_has_every_field():
     state.set_consent(USER, True)
     row = state.profile(USER)
-    assert set(row) == {"telegram_id", "name", "created_at", "last_seen", "consent", "demo_date", "plots"}
+    assert set(row) == {"telegram_id", "name", "created_at", "last_seen", "consent", "demo_date", "plots", "lite"}
     assert (row["telegram_id"], row["name"], row["consent"], row["demo_date"], row["plots"]) == (USER, None, 1, None, [])
     assert row["created_at"] == row["last_seen"]
 
