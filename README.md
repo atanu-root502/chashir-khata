@@ -97,6 +97,8 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
   gives a safe answer without spray advice.
 - There is no weather feed. The bot reacts to a cyclone warning the farmer mentions and never claims a forecast.
 - If speech fails, the answer is sent as text. If memory fails, no spray is advised.
+- On a bad network the bot asks the farmer to wait, once per message, and tries again. If there is still no answer, it
+  asks them to send the message again later. A reply more than 2 minutes late starts with an apology.
 
 ## Tests
 

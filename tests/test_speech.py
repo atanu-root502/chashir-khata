@@ -5,6 +5,9 @@ import math
 import struct
 import wave
 
+import httpx
+import pytest
+
 import speech
 
 
@@ -21,3 +24,17 @@ def test_audio_formats_both_ways():
     with wave.open(io.BytesIO(asyncio.run(speech.ogg_to_wav(ogg)))) as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
         assert 1.9 < w.getnframes() / 16000 < 2.1
+
+
+@pytest.mark.parametrize("reply, offline", [(httpx.ConnectTimeout("slow"), True), (httpx.ReadError("lost"), True),
+                                            (httpx.Response(402), False)])
+def test_only_network_trouble_counts_as_offline(monkeypatch, reply, offline):
+    async def post(*_, **__):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    monkeypatch.setenv("SARVAM_API_KEY", "test")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    with pytest.raises(speech.SpeechError) as caught:
+        asyncio.run(speech._sarvam("/text-to-speech"))
+    assert isinstance(caught.value, speech.SpeechOffline) is offline

@@ -15,6 +15,10 @@ class SpeechError(Exception):
     """Speech did not work. The message is safe to log: it never holds audio, words or keys."""
 
 
+class SpeechOffline(SpeechError):
+    """Sarvam could not be reached, or took too long. Worth another try."""
+
+
 async def _ffmpeg(*args: str, stdin: bytes) -> bytes:
     p = await asyncio.create_subprocess_exec(
         "ffmpeg", "-hide_banner", "-loglevel", "error", *args,
@@ -41,6 +45,8 @@ async def _sarvam(path: str, **request) -> dict:
     try:
         async with httpx.AsyncClient(timeout=30) as http:
             r = await http.post(URL + path, headers={"api-subscription-key": os.environ["SARVAM_API_KEY"]}, **request)
+    except httpx.TransportError as e:  # timeouts and lost connections
+        raise SpeechOffline(f"sarvam {path}: {type(e).__name__}") from None
     except httpx.HTTPError as e:
         raise SpeechError(f"sarvam {path}: {type(e).__name__}") from None
     if r.status_code != 200:

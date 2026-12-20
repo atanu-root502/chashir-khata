@@ -1,4 +1,4 @@
-"""Offline: which Gemini models are tried, and what happens on HTTP 429."""
+"""Offline: which Gemini models are tried, and what happens on HTTP 429, HTTP 503 and network trouble."""
 import asyncio
 import json
 from datetime import date
@@ -65,12 +65,12 @@ def test_a_spent_daily_quota_falls_back_at_once(ask):
 
 
 def test_other_errors_are_not_retried(ask):
-    for error in (httpx.Response(500), advisor.AdvisorError("ConnectError")):
+    for error in (httpx.Response(500), advisor.AdvisorError("DecodingError")):
         _, models, waits = ask(error, OK)
         assert (models, waits) == ([LITE, BACKUP], [])
 
 
-OVERLOADED, SLOW = httpx.Response(503), advisor.GeminiTimeout("TimeoutError")
+OVERLOADED, SLOW = httpx.Response(503), advisor.GeminiOffline("TimeoutError")
 
 
 @pytest.mark.parametrize("trouble", [OVERLOADED, SLOW])
@@ -80,17 +80,25 @@ def test_overload_and_timeouts_retry_the_same_model_with_backoff(ask, trouble):
 
 
 def test_after_three_retries_the_next_model_then_the_safe_fallback(ask):
-    answer, models, waits = ask(*[OVERLOADED, SLOW] * 4)
+    answer, models, waits = ask(*[SLOW, OVERLOADED] * 4)
     assert (models, waits) == ([LITE] * 4 + [BACKUP] * 4, [2, 4, 8] * 2)
     assert answer.advice == advisor.FALLBACK_ADVICE and answer.treatment is None
 
 
-def test_slow_replies_count_as_timeouts(monkeypatch):
+def test_only_when_no_model_can_be_reached_is_it_a_network_problem(ask):
+    with pytest.raises(advisor.GeminiOffline):
+        ask(*[SLOW] * 8)
+    answer, *_ = ask(*[SLOW] * 4, httpx.Response(500))
+    assert answer.advice == advisor.FALLBACK_ADVICE
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ConnectError, httpx.ReadError])
+def test_timeouts_and_lost_connections_count_as_offline(monkeypatch, error):
     async def slow(*_, **__):
-        raise httpx.ReadTimeout("slow")
+        raise error("lost")
     monkeypatch.setenv("GEMINI_API_KEY", "test")
     monkeypatch.setattr(httpx.AsyncClient, "post", slow)
-    with pytest.raises(advisor.GeminiTimeout):
+    with pytest.raises(advisor.GeminiOffline):
         asyncio.run(advisor._post({}, 1))
 
 

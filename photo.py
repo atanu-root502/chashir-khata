@@ -84,28 +84,34 @@ def judge(raw: dict) -> Sighting:
 
 
 async def look(jpeg: bytes, caption: str, memory: str, today: date) -> Sighting | None:
-    """What the photo shows, or None when Gemini could not be reached.
+    """What the photo shows, or None when Gemini gave no usable answer. Raises GeminiOffline when it can't be reached.
 
     One look is not enough: Gemini sometimes calls brown spot blast with high confidence. So it looks twice, and only
     two sure looks that name the same disease count as sure.
     """
-    looks = [s for s in await asyncio.gather(*(_look_once(jpeg, caption, memory, today) for _ in range(2))) if s]
+    results = await asyncio.gather(*(_look_once(jpeg, caption, memory, today) for _ in range(2)))
+    looks = [s for s in results if isinstance(s, Sighting)]
     if not looks:
+        if all(isinstance(r, advisor.GeminiOffline) for r in results):
+            raise results[0]
         return None
     if len({s.issue for s in looks}) > 1:
         return Sighting(None, symptoms=looks[0].symptoms)
     return Sighting(looks[0].issue, sure=len(looks) == 2 and all(s.sure for s in looks), symptoms=looks[0].symptoms)
 
 
-async def _look_once(jpeg: bytes, caption: str, memory: str, today: date) -> Sighting | None:
+async def _look_once(jpeg: bytes, caption: str, memory: str, today: date) -> Sighting | advisor.GeminiOffline | None:
+    """One look. GeminiOffline is returned, not raised, so the other look can still count."""
+    offline = True
     content = [{"type": "text", "text": f"Farmer's caption: {caption or '(none)'}"},
                {"type": "image", "mime_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}]
     for model, thinking, seconds in advisor.attempts():
         try:
             return judge(await advisor._gemini(model, thinking, seconds, _prompt(memory, today), content, SCHEMA))
         except (advisor.AdvisorError, advisor.BadAnswer) as e:
+            offline = offline and isinstance(e, advisor.GeminiOffline)
             log.warning("%s photo check failed: %s", model, e)
-    return None
+    return advisor.GeminiOffline("no model could be reached") if offline else None
 
 
 def ask_again(today: date) -> advisor.Answer:

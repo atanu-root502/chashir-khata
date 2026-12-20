@@ -2,7 +2,7 @@
 import asyncio
 import os
 import subprocess
-from datetime import date
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -34,12 +34,15 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(state, "PATH", tmp_path / "state.sqlite3")
     bot.turn.clear()
     bot.to_confirm.clear()
-    w = SimpleNamespace(saved=[], asked=[], look=dict(LOOK), second_look={}, advice=dict(ADVICE))
+    w = SimpleNamespace(saved=[], asked=[], look=dict(LOOK), second_look={}, advice=dict(ADVICE),
+                        offline=False)
 
     async def gemini(model, thinking, seconds, system, user, schema):
         is_photo = schema is photo.SCHEMA
         second = is_photo and sum(a.photo for a in w.asked) % 2 == 1
         w.asked.append(SimpleNamespace(photo=is_photo, system=system, user=user))
+        if w.offline:
+            raise advisor.GeminiOffline("ConnectError")
         if w.second_look is None and second:
             raise advisor.AdvisorError("HTTP 503")
         return w.look | (w.second_look if second else {}) if is_photo else w.advice
@@ -57,7 +60,7 @@ def send(caption=None, image=None, as_file=False, size=1000, text=None):
         download_as_bytearray=AsyncMock(return_value=bytearray(image or picture())))))
     m = SimpleNamespace(text=text, voice=None, caption=caption, photo=() if as_file else (None, file),
                         document=file if as_file else None, reply_text=AsyncMock(), reply_voice=AsyncMock(),
-                        chat=SimpleNamespace(send_action=AsyncMock()), file=file)
+                        chat=SimpleNamespace(send_action=AsyncMock()), file=file, date=datetime.now(timezone.utc))
     bot.turn.clear()  # each asyncio.run has its own event loop
     update = SimpleNamespace(message=m, effective_user=SimpleNamespace(id=USER))
     asyncio.run((bot.heard if text else bot.seen)(update, None))
@@ -110,6 +113,14 @@ def test_one_sure_look_is_not_enough_for_a_dose(world):
     assert DOSE not in spoken() and bot.to_confirm == {USER: "brown_spot"}
 
 
+def test_farmer_is_told_when_neither_look_reaches_gemini(world):
+    world.offline = True
+    m = send(CAPTION)
+    m.reply_text.assert_awaited_once_with(bot.NETWORK_PROBLEM)
+    m.reply_voice.assert_not_awaited()
+    assert len(world.saved) == 1
+
+
 def test_advice_cannot_switch_to_another_disease(world):
     world.advice["treatment_id"] = "blast"
     send()
@@ -149,7 +160,7 @@ def test_big_or_unreadable_files_are_refused(world):
 def test_forget_also_drops_a_pending_photo_hint(world, monkeypatch):
     monkeypatch.setattr(bot.memory, "forget", lambda u: None)
     bot.to_confirm[USER] = "blast"
-    query = SimpleNamespace(data="forget:yes", answer=AsyncMock(), edit_message_text=AsyncMock())
+    query = SimpleNamespace(data="forget:yes", message=None, answer=AsyncMock(), edit_message_text=AsyncMock())
     asyncio.run(bot.pressed(SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=USER)), None))
     assert not bot.to_confirm
 

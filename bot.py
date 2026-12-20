@@ -3,13 +3,14 @@ import asyncio
 import logging
 import os
 from collections import defaultdict
-from datetime import date
+from collections.abc import Awaitable, Callable
+from datetime import date, datetime, timedelta, timezone
 
 from dotenv import load_dotenv
 from geniffy import GeniffyError
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
-from telegram.error import NetworkError, TelegramError
+from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 import advisor
@@ -22,6 +23,11 @@ log = logging.getLogger("bot")
 KEYS = ("GENIFFY_API_KEY", "TELEGRAM_BOT_TOKEN", "SARVAM_API_KEY", "GEMINI_API_KEY")
 turn = defaultdict(asyncio.Lock)  # one thing at a time per farmer, so /forget can't race a save
 to_confirm: dict[int, str] = {}  # farmer -> agronomy.json id a photo hinted at, until their next message
+
+SLOW = 8  # seconds a step may take before the farmer is asked to wait
+RETRY_WAIT = 2  # seconds before the second try of a Telegram or Sarvam call
+ACTION_EVERY = 4  # seconds; Telegram clears a status after 5
+LATE = timedelta(minutes=2)  # a reply later than this starts with an apology
 
 WELCOME = ("নমস্কার! আমি চাষির খাতা 🌾\n"
            "আপনার জমি, ফসল, স্প্রে আর ক্ষতির কথা মনে রেখে পরামর্শ দিই।\n\n"
@@ -36,8 +42,9 @@ NOT_HEARD = "কথাটা বুঝতে পারলাম না। আব
 NOT_SAVED = "⚠️ এই কথাটা খাতায় লেখা গেল না। একটু পরে আবার বলুন।"
 PHOTO_TOO_BIG = "ছবিটা খুব বড়। ১০ এমবি-র কম মাপের ছবি পাঠান।"
 PHOTO_UNREADABLE = "ছবিটা খুলতে পারলাম না। ফাইল না দিয়ে সাধারণ ছবি হিসেবে আবার পাঠান।"
-NETWORK_PROBLEM = "নেটওয়ার্ক সমস্যা, আবার পাঠান"
+NETWORK_PROBLEM = "নেটওয়ার্ক সমস্যা, একটু পরে আবার পাঠান"
 PLEASE_WAIT = "একটু অপেক্ষা করুন…"
+SORRY_LATE = "দেরির জন্য দুঃখিত"
 TRY_LATER = "খাতা এখন খোলা যাচ্ছে না। একটু পরে আবার চেষ্টা করুন।"
 FORGET_ASK = "আপনার সব কথা চিরকালের মতো মুছে যাবে। মুছে দেব?"
 FORGOTTEN = "সব মুছে দিয়েছি। আবার শুরু করতে /start লিখুন।"
@@ -49,17 +56,105 @@ def _buttons(yes: str, no: str, action: str) -> InlineKeyboardMarkup:
                                   InlineKeyboardButton(no, callback_data=f"{action}:no")]])
 
 
+class Offline(Exception):
+    """A Telegram or Sarvam call failed twice because of the network."""
+
+
+class Exchange:
+    """Answering one message on a bad network: show it is being worked on, ask for patience once, try calls twice.
+
+    Used with "async with", it also keeps the "recording" status showing until done().
+    """
+
+    def __init__(self, message, action: ChatAction = ChatAction.RECORD_VOICE, can_be_late: bool = True) -> None:
+        self.message, self.action, self.can_be_late = message, action, can_be_late
+        self.told = False
+        self.tasks: list[asyncio.Task] = []  # background messages, stopped once the answer is out
+
+    async def __aenter__(self) -> "Exchange":
+        advisor.on_wait.set(self.please_wait)
+        self.tasks.append(asyncio.create_task(self._show_action()))
+        return self
+
+    async def __aexit__(self, *_) -> None:
+        self.done()
+
+    def done(self) -> None:
+        for task in self.tasks:
+            task.cancel()
+
+    async def _show_action(self) -> None:
+        while True:
+            try:
+                await self.message.chat.send_action(self.action)
+            except TelegramError as e:  # only a status; the answer matters more
+                log.warning("could not show the status: %s", type(e).__name__)
+            await asyncio.sleep(ACTION_EVERY)
+
+    async def please_wait(self) -> None:
+        """Ask the farmer to wait, once per message however many slow steps and retries there are."""
+        if self.told:
+            return
+        self.told = True
+        try:
+            await self.message.reply_text(PLEASE_WAIT)
+        except TelegramError as e:  # never lose the answer over this
+            log.warning("could not send the wait message: %s", type(e).__name__)
+
+    async def step(self, work: Awaitable):
+        """Wait for one step. If it is slow, ask for patience and let it carry on: it has its own time limit."""
+        timer = asyncio.get_running_loop().call_later(
+            SLOW, lambda: self.tasks.append(asyncio.create_task(self.please_wait())))
+        try:
+            return await work
+        finally:
+            timer.cancel()
+
+    async def twice(self, call: Callable[[], Awaitable]):
+        """Make a Telegram or Sarvam call, and once more if the network fails. Raises Offline if both fail."""
+        for last_try in (False, True):
+            try:
+                return await self.step(call())
+            except (NetworkError, speech.SpeechOffline) as e:  # Telegram's TimedOut is a NetworkError
+                why = str(e) if isinstance(e, speech.SpeechOffline) else f"telegram: {type(e).__name__}"
+                log.warning("%s%s", why, "" if last_try else ", retrying once")
+                if last_try:
+                    raise Offline(why) from None
+            await self.please_wait()
+            await asyncio.sleep(RETRY_WAIT)
+
+    def with_apology(self, text: str) -> str:
+        late = self.can_be_late and datetime.now(timezone.utc) - self.message.date > LATE
+        return f"{SORRY_LATE}। {text}" if late else text
+
+    async def say(self, text: str, **extra) -> None:
+        try:
+            await self.twice(lambda: self.message.reply_text(self.with_apology(text), **extra))
+        except Offline:
+            await self.network_problem()
+
+    async def network_problem(self) -> None:
+        try:
+            await self.twice(lambda: self.message.reply_text(self.with_apology(NETWORK_PROBLEM)))
+        except Offline:
+            log.error("the farmer could not be told about the network problem")
+
+
 async def start(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(WELCOME, reply_markup=_buttons("✅ হ্যাঁ, রাজি", "❌ না", "consent"))
+    await Exchange(update.message).say(WELCOME, reply_markup=_buttons("✅ হ্যাঁ, রাজি", "❌ না", "consent"))
 
 
 async def ask_forget(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(FORGET_ASK, reply_markup=_buttons("🗑 হ্যাঁ, মুছুন", "না, থাক", "forget"))
+    await Exchange(update.message).say(FORGET_ASK, reply_markup=_buttons("🗑 হ্যাঁ, মুছুন", "না, থাক", "forget"))
 
 
 async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     query, user = update.callback_query, update.effective_user.id
-    await query.answer()
+    chat = Exchange(query.message, can_be_late=False)  # Telegram doesn't say when a button was pressed
+    try:
+        await query.answer()
+    except TelegramError as e:  # this only stops the button's spinner, so the press still counts
+        log.warning("could not answer the button press: %s", type(e).__name__)
     action, choice = query.data.split(":")
     async with turn[user]:
         if action == "consent":
@@ -69,191 +164,207 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             reply = KEPT
         else:
             try:
-                await asyncio.to_thread(memory.forget, user)
+                await chat.step(asyncio.to_thread(memory.forget, user))
                 state.clear(user)
                 to_confirm.pop(user, None)
                 reply = FORGOTTEN
             except GeniffyError:
                 reply = TRY_LATER
-    await query.edit_message_text(reply)
+
+    async def show() -> None:
+        try:
+            await query.edit_message_text(reply)
+        except BadRequest as e:
+            if "not modified" not in str(e).lower():  # that means an earlier try did arrive
+                raise
+    try:
+        await chat.twice(show)
+    except Offline:
+        await chat.network_problem()
 
 
 async def show_memory(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user.id
-    if not state.has_consent(user):
-        await update.message.reply_text(ASK_CONSENT)
-        return
-    advisor.on_wait.set(_please_wait(update.message))
-    await update.message.chat.send_action(ChatAction.TYPING)
-    try:
-        notes = await asyncio.to_thread(memory.context, user)
-    except GeniffyError:
-        await update.message.reply_text(TRY_LATER)
-        return
-    shown = await advisor.in_bengali(notes) or notes
-    await update.message.reply_text(f"📒 আপনার খাতায় যা আছে:\n\n{shown}"[:4000])
+    async with Exchange(update.message, ChatAction.TYPING) as chat:
+        if not state.has_consent(user):
+            await chat.say(ASK_CONSENT)
+            return
+        try:
+            notes = await chat.step(asyncio.to_thread(memory.context, user))
+        except GeniffyError:
+            await chat.say(TRY_LATER)
+            return
+        shown = await chat.step(advisor.in_bengali(notes)) or notes
+        await chat.say(f"📒 আপনার খাতায় যা আছে:\n\n{shown}"[:4000])
 
 
 async def set_date(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Demo clock: /date YYYY-MM-DD, /date off to return to the real date, /date to see it."""
-    user = update.effective_user.id
+    chat, user = Exchange(update.message), update.effective_user.id
     if ctx.args:
         try:
             state.set_today(user, None if ctx.args[0] == "off" else date.fromisoformat(ctx.args[0]))
         except ValueError:
-            await update.message.reply_text("এভাবে লিখুন: /date 2026-09-10")
+            await chat.say("এভাবে লিখুন: /date 2026-09-10")
             return
-    await update.message.reply_text(f"📅 খাতার তারিখ: {state.today(user).isoformat()}")
+    await chat.say(f"📅 খাতার তারিখ: {state.today(user).isoformat()}")
 
 
 async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     """One turn: listen, recall, advise, speak, then save the farmer's own words."""
-    message, user = update.message, update.effective_user.id
-    async with turn[user]:
+    user = update.effective_user.id
+    async with turn[user], Exchange(update.message) as chat:
         if not state.has_consent(user):
-            await message.reply_text(ASK_CONSENT)
+            await chat.say(ASK_CONSENT)
             return
-        advisor.on_wait.set(_please_wait(message))
-        words = await _words(message)
+        words = await _words(chat)
         if not words:
             return
-        await message.chat.send_action(ChatAction.RECORD_VOICE)
         today = state.today(user)
-        notes, memory_ok = await _recall(user, words)
+        notes, memory_ok = await _recall(chat, user, words)
         hinted = to_confirm.pop(user, None)
-        answer = await advisor.advise(notes, words, today, memory_ok, photo.confirm_note(hinted) if hinted else "")
-        await _finish(message, user, words, answer, today)
+        try:
+            answer = await chat.step(advisor.advise(notes, words, today, memory_ok,
+                                                    photo.confirm_note(hinted) if hinted else ""))
+        except advisor.GeminiOffline:
+            answer = None
+            if hinted:
+                to_confirm[user] = hinted  # they will send the same reply again
+        await _finish(chat, user, words, answer, today)
 
 
 async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     """One photo turn: look, then advise, ask to confirm, or ask for a better photo. The photo is never kept."""
     message, user = update.message, update.effective_user.id
-    async with turn[user]:
+    async with turn[user], Exchange(message) as chat:
         if not state.has_consent(user):
-            await message.reply_text(ASK_CONSENT)
+            await chat.say(ASK_CONSENT)
             return
-        advisor.on_wait.set(_please_wait(message))
-        await message.chat.send_action(ChatAction.TYPING)
-        jpeg = await _photo(message)
+        jpeg = await _photo(chat)
         if not jpeg:
             return
         caption, today = (message.caption or "").strip(), state.today(user)
-        notes, memory_ok = await _recall(user, caption or "crop disease on the plot, last spray, plot size")
+        notes, memory_ok = await _recall(chat, user, caption or "crop disease on the plot, last spray, plot size")
         to_confirm.pop(user, None)
-        sighting = await photo.look(jpeg, caption, notes, today)
-        if sighting is None:
-            answer = advisor.fallback(today)
-        elif sighting.issue is None:
-            answer = photo.ask_again(today)
-        elif not sighting.sure:
-            to_confirm[user] = sighting.issue
-            answer = photo.ask_to_confirm(sighting.issue, today)
-        else:
-            answer = await advisor.advise(notes, caption or "(ছবি পাঠিয়েছি)", today, memory_ok,
-                                          photo.sure_note(sighting), only=sighting.issue)
-            if answer.treatment:
-                answer.advice += " " + photo.check_signs_first(sighting.issue)
-        if not caption:
-            answer.changed = "none"  # a photo alone never corrects what the farmer said
-        await _finish(message, user, photo.record(caption), answer, today)
-
-
-def _please_wait(message):
-    """Ask the farmer to wait, once per message however many retries there are."""
-    told = False
-
-    async def tell() -> None:
-        nonlocal told
-        if told:
-            return
-        told = True
         try:
-            await message.reply_text(PLEASE_WAIT)
-        except TelegramError as e:  # never lose the answer over this
-            log.warning("could not send the wait message: %s", type(e).__name__)
-    return tell
+            answer = await _judge_photo(chat, user, jpeg, caption, notes, memory_ok, today)
+        except advisor.GeminiOffline:
+            answer = None
+        if answer and not caption:
+            answer.changed = "none"  # a photo alone never corrects what the farmer said
+        await _finish(chat, user, photo.record(caption), answer, today)
 
 
-async def _recall(user: int, cue: str) -> tuple[str, bool]:
+async def _judge_photo(chat: Exchange, user: int, jpeg: bytes, caption: str, notes: str, memory_ok: bool,
+                       today: date) -> advisor.Answer:
+    sighting = await chat.step(photo.look(jpeg, caption, notes, today))
+    if sighting is None:
+        return advisor.fallback(today)
+    if sighting.issue is None:
+        return photo.ask_again(today)
+    if not sighting.sure:
+        to_confirm[user] = sighting.issue
+        return photo.ask_to_confirm(sighting.issue, today)
+    answer = await chat.step(advisor.advise(notes, caption or "(ছবি পাঠিয়েছি)", today, memory_ok,
+                                            photo.sure_note(sighting), only=sighting.issue))
+    if answer.treatment:
+        answer.advice += " " + photo.check_signs_first(sighting.issue)
+    return answer
+
+
+async def _recall(chat: Exchange, user: int, cue: str) -> tuple[str, bool]:
     try:
-        return await asyncio.to_thread(memory.recall, user, cue), True
+        return await chat.step(asyncio.to_thread(memory.recall, user, cue)), True
     except GeniffyError:
         return "Memory is unavailable.", False
 
 
-async def _finish(message, user: int, words: str, answer: advisor.Answer, today: date) -> None:
+async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer | None, today: date) -> None:
+    """Send the answer, or say the network failed if there is none. Either way, keep the farmer's words."""
     try:
-        await _reply(message, answer, today)
-    finally:  # the farmer's words are kept even if Telegram drops the reply
-        await _save(message, user, words, answer, today)
+        if answer:
+            await _reply(chat, answer, today)
+        else:
+            await chat.network_problem()
+    finally:
+        chat.done()
+        await _save(chat, user, words, answer, today)
 
 
-async def _photo(message) -> bytes | None:
+async def _photo(chat: Exchange) -> bytes | None:
+    message = chat.message
     file = message.photo[-1] if message.photo else message.document  # the last size is the largest
     if (file.file_size or 0) > photo.MAX_BYTES:
-        await message.reply_text(PHOTO_TOO_BIG)
+        await chat.say(PHOTO_TOO_BIG)
         return None
-    image = await _download(message, file)
+    image = await _download(chat, file)
     if image is None:
         return None
     try:
-        return await photo.shrink(image)
+        return await chat.step(photo.shrink(image))
     except photo.PhotoError as e:
         log.error("photo unreadable: %s", e)
-        await message.reply_text(PHOTO_UNREADABLE)
+        await chat.say(PHOTO_UNREADABLE)
         return None
 
 
-async def _download(message, file) -> bytes | None:
-    """Fetch a voice note or photo, trying twice. If the network fails both times, ask the farmer to send it again."""
-    for last_try in (False, True):
-        try:
-            return bytes(await (await file.get_file()).download_as_bytearray())
-        except NetworkError as e:  # TimedOut is one of these
-            log.warning("telegram download failed: %s%s", type(e).__name__, "" if last_try else ", retrying once")
-    await message.reply_text(NETWORK_PROBLEM)
-    return None
+async def _download(chat: Exchange, file) -> bytes | None:
+    """Fetch a voice note or photo. If the network fails twice, ask the farmer to send it again."""
+    async def fetch() -> bytes:
+        return bytes(await (await file.get_file()).download_as_bytearray())
+    try:
+        return await chat.twice(fetch)
+    except Offline:
+        await chat.network_problem()
+        return None
 
 
-async def _words(message) -> str | None:
+async def _words(chat: Exchange) -> str | None:
+    message = chat.message
     if message.text:
         return message.text.strip()
     if message.voice.duration > speech.MAX_SECONDS:
-        await message.reply_text(TOO_LONG)
+        await chat.say(TOO_LONG)
         return None
-    ogg = await _download(message, message.voice)
+    ogg = await _download(chat, message.voice)
     if ogg is None:
         return None
     try:
-        words = await speech.transcribe(ogg)
+        words = await chat.twice(lambda: speech.transcribe(ogg))
+    except Offline:
+        await chat.network_problem()
+        return None
     except speech.SpeechError as e:
         log.error("speech to text failed: %s", e)
         words = ""
     if not words:
-        await message.reply_text(NOT_HEARD)
+        await chat.say(NOT_HEARD)
     return words
 
 
-async def _reply(message, answer: advisor.Answer, today: date) -> None:
+async def _reply(chat: Exchange, answer: advisor.Answer, today: date) -> None:
     spoken = answer.spoken(today)
     try:
-        ogg = await speech.speak(spoken)
-    except speech.SpeechError as e:
-        log.error("text to speech failed: %s", e)
-        await message.reply_text(spoken)  # better to read it than to get nothing
+        ogg = await chat.twice(lambda: speech.speak(chat.with_apology(spoken)))
+        await chat.twice(lambda: chat.message.reply_voice(ogg))
+    except (speech.SpeechError, Offline) as e:
+        log.error("voice reply failed: %s", e)
+        await chat.say(spoken)  # better to read it than to get nothing
         return
-    await message.reply_voice(ogg)
-    await message.reply_text(answer.line(today))
-
-
-async def _save(message, user: int, words: str, answer: advisor.Answer, today: date) -> None:
     try:
-        if answer.changed != "none" and answer.old_fact:
+        await chat.twice(lambda: chat.message.reply_text(chat.with_apology(answer.line(today))))
+    except Offline:
+        log.error("the line under the voice note was not sent")  # they have the answer, so no need to ask again
+
+
+async def _save(chat: Exchange, user: int, words: str, answer: advisor.Answer | None, today: date) -> None:
+    try:
+        if answer and answer.changed != "none" and answer.old_fact:
             fixed = await asyncio.to_thread(memory.correct, user, answer.old_fact, words, today)
             log.info("%s changed, old fact %s", answer.changed, "corrected" if fixed else "not found")
         await asyncio.to_thread(memory.remember, user, words, today)
     except GeniffyError:
-        await message.reply_text(NOT_SAVED)
+        await chat.say(NOT_SAVED)
 
 
 async def failed(_: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:

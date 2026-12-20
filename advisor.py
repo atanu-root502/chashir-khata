@@ -22,7 +22,7 @@ URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 MODELS = "gemini-3.5-flash-lite,gemini-3.6-flash"  # tried in this order; GEMINI_MODELS in .env overrides it
 MODEL_SECONDS = 12
 BUSY_WAIT, MAX_BUSY_WAIT = 5, 30  # seconds to wait after HTTP 429: when Gemini gives no time, and at most
-BACKOFF = (2, 4, 8)  # seconds before each retry after HTTP 503 or a timeout
+BACKOFF = (2, 4, 8)  # seconds before each retry after HTTP 503, a timeout or a lost connection
 # Called when the farmer is about to wait for a retry. The bot sets it per message.
 on_wait: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar("on_wait", default=None)
 TREATMENTS = {t["id"]: t for t in json.loads(Path(__file__).with_name("agronomy.json").read_text("utf-8"))["treatments"]}
@@ -65,8 +65,8 @@ class AdvisorError(Exception):
     """Gemini did not answer. The message is safe to log."""
 
 
-class GeminiTimeout(AdvisorError):
-    """Gemini took too long."""
+class GeminiOffline(AdvisorError):
+    """Gemini could not be reached, or took too long."""
 
 
 class BadAnswer(ValueError):
@@ -211,14 +211,14 @@ def _busy_wait(r: httpx.Response) -> int:
 
 
 async def _post_patiently(request: dict, seconds: float) -> httpx.Response:
-    """Post, and retry with growing waits while Gemini is overloaded (HTTP 503) or too slow."""
+    """Post, and retry with growing waits while Gemini is overloaded (HTTP 503), too slow or out of reach."""
     for wait in BACKOFF:
         try:
             r = await _post(request, seconds)
             if r.status_code != 503:
                 return r
             why = "HTTP 503"
-        except GeminiTimeout as e:
+        except GeminiOffline as e:
             why = str(e)
         log.warning("%s: %s, retrying in %ss", request["model"], why, wait)
         if tell := on_wait.get():
@@ -232,8 +232,8 @@ async def _post(request: dict, seconds: float) -> httpx.Response:
         async with asyncio.timeout(seconds), httpx.AsyncClient(timeout=seconds) as http:
             return await http.post(URL, json=request, headers={
                 "x-goog-api-key": os.environ["GEMINI_API_KEY"], "Api-Revision": "2026-05-20"})
-    except (httpx.TimeoutException, TimeoutError) as e:
-        raise GeminiTimeout(type(e).__name__) from None
+    except (httpx.TransportError, TimeoutError) as e:  # timeouts and lost connections
+        raise GeminiOffline(type(e).__name__) from None
     except httpx.HTTPError as e:
         raise AdvisorError(type(e).__name__) from None
 
@@ -303,22 +303,28 @@ def _check_timing(treatment: dict, last_spray: date | None, harvest: date | None
 
 async def advise(memory: str, words: str, today: date, memory_ok: bool = True, note: str = "",
                  only: str | None = None) -> Answer:
-    """note is the app's own context for this turn. only limits a spray to one agronomy.json id."""
+    """note is the app's own context for this turn. only limits a spray to one agronomy.json id.
+
+    Raises GeminiOffline when no model could be reached. Any other failure gives the safe fallback.
+    """
     system = _prompt(memory, today)
     if not memory_ok:
         system += "\nMemory could not be read just now. Say so briefly and use treatment_id none."
     if note:
         system += f"\n\nApp note: {note}"
-    problem = ""
+    problem, offline = "", True
     for model, thinking, seconds in attempts():
         user = words + (f"\n\n[App check: the last draft was refused: {problem}. Fix that.]" if problem else "")
         try:
             return check(await _gemini(model, thinking, seconds, system, user, SCHEMA), today, memory_ok, only)
         except BadAnswer as e:
-            problem = str(e)
+            problem, offline = str(e), False
             log.warning("%s answer refused: %s", model, problem)
         except AdvisorError as e:
+            offline = offline and isinstance(e, GeminiOffline)
             log.warning("%s failed: %s", model, e)
+    if offline:
+        raise GeminiOffline("no model could be reached")
     return fallback(today)
 
 

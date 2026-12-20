@@ -1,12 +1,13 @@
 """Offline: one whole bot turn with Telegram, Geniffy, Gemini and Sarvam replaced by fakes."""
 import asyncio
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from geniffy import GeniffyError
-from telegram.error import NetworkError, TimedOut
+from telegram.constants import ChatAction
+from telegram.error import BadRequest, NetworkError, TimedOut
 
 import advisor
 import bot
@@ -15,6 +16,7 @@ import state
 
 USER, DAY = 1, date(2026, 12, 1)
 WORDS = "পাতায় দাগ"
+WAIT, NETWORK, SORRY = "একটু অপেক্ষা করুন…", "নেটওয়ার্ক সমস্যা, একটু পরে আবার পাঠান", "দেরির জন্য দুঃখিত"
 
 
 @pytest.fixture
@@ -32,9 +34,9 @@ def world(monkeypatch, tmp_path):
     return SimpleNamespace(calls=calls, answer=answer)
 
 
-def message(text=WORDS, voice=None):
+def message(text=WORDS, voice=None, minutes_old=0):
     return SimpleNamespace(text=text, voice=voice, reply_text=AsyncMock(), reply_voice=AsyncMock(),
-                           chat=SimpleNamespace(send_action=AsyncMock()))
+                           date=datetime.now(timezone.utc) - timedelta(minutes=minutes_old), chat=SimpleNamespace(send_action=AsyncMock()))
 
 
 def send(m):
@@ -42,15 +44,22 @@ def send(m):
     return m
 
 
-def press(data):
-    query = SimpleNamespace(data=data, answer=AsyncMock(), edit_message_text=AsyncMock())
+def texts(m):
+    return [c.args[0] for c in m.reply_text.await_args_list]
+
+
+def press(data, **errors):
+    query = SimpleNamespace(data=data, message=message(minutes_old=60), **{
+        name: AsyncMock(side_effect=errors.get(name)) for name in ("answer", "edit_message_text")})
     asyncio.run(bot.pressed(SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=USER)), None))
     return query
 
 
 @pytest.fixture(autouse=True)
-def fresh_locks():
+def fresh_locks(monkeypatch):
     bot.turn.clear()  # each asyncio.run has its own event loop
+    bot.to_confirm.clear()
+    monkeypatch.setattr(bot, "RETRY_WAIT", 0)
 
 
 def test_nothing_happens_without_consent(world):
@@ -103,12 +112,12 @@ def test_farmer_is_asked_to_wait_once_while_gemini_is_retried(world, monkeypatch
         m = message()
         m.caption = None
         asyncio.run(bot.seen(SimpleNamespace(message=m, effective_user=SimpleNamespace(id=USER)), None))
-    assert [c.args[0] for c in m.reply_text.await_args_list].count("একটু অপেক্ষা করুন…") == 1
+    assert texts(m).count(WAIT) == 1
     m.reply_voice.assert_awaited_once()
 
 
 def test_a_failed_wait_message_does_not_lose_the_answer():
-    asyncio.run(bot._please_wait(SimpleNamespace(reply_text=AsyncMock(side_effect=TimedOut())))())
+    asyncio.run(bot.Exchange(SimpleNamespace(reply_text=AsyncMock(side_effect=TimedOut()))).please_wait())
 
 
 def incoming(kind, get_file):
@@ -135,7 +144,7 @@ def test_a_failed_download_is_retried_once(world, understood, kind, stage):
     bad = SimpleNamespace(download_as_bytearray=AsyncMock(side_effect=NetworkError("lost")))
     get_file = AsyncMock(side_effect=[TimedOut() if stage == "get_file" else bad, good])
     m = incoming(kind, get_file)
-    assert get_file.await_count == 2
+    assert get_file.await_count == 2 and texts(m).count(WAIT) == 1
     m.reply_voice.assert_awaited_once()
 
 
@@ -145,8 +154,158 @@ def test_farmer_is_told_when_the_download_fails_twice(world, understood, kind):
     get_file = AsyncMock(side_effect=TimedOut())
     m = incoming(kind, get_file)
     assert get_file.await_count == 2
-    m.reply_text.assert_awaited_once_with("নেটওয়ার্ক সমস্যা, আবার পাঠান")
-    assert world.calls == []
+    assert texts(m) == [WAIT, NETWORK] and world.calls == []
+
+
+def voice_note():
+    file = SimpleNamespace(download_as_bytearray=AsyncMock(return_value=bytearray(b"ogg")))
+    return incoming("voice", AsyncMock(return_value=file))
+
+
+def test_sarvam_listening_is_retried_once_then_the_farmer_is_told(world, understood, monkeypatch):
+    press("consent:yes")
+    offline = speech.SpeechOffline("ConnectTimeout")
+    monkeypatch.setattr(bot.speech, "transcribe", AsyncMock(side_effect=[offline, WORDS]))
+    m = voice_note()
+    assert texts(m) == [WAIT, world.answer.line(DAY)] and m.reply_voice.await_count == 1
+    world.calls.clear()
+    monkeypatch.setattr(bot.speech, "transcribe", AsyncMock(side_effect=offline))
+    assert texts(voice_note()) == [WAIT, NETWORK]
+    assert bot.speech.transcribe.await_count == 2 and world.calls == []
+
+
+def test_sarvam_speaking_is_retried_once_then_the_answer_comes_as_text(world, monkeypatch):
+    press("consent:yes")
+    offline = speech.SpeechOffline("ReadTimeout")
+    monkeypatch.setattr(bot.speech, "speak", AsyncMock(side_effect=[offline, b"OggS"]))
+    m = send(message())
+    assert texts(m) == [WAIT, world.answer.line(DAY)] and m.reply_voice.await_count == 1
+    monkeypatch.setattr(bot.speech, "speak", AsyncMock(side_effect=offline))
+    assert texts(send(message())) == [WAIT, world.answer.spoken(DAY)]
+    assert bot.speech.speak.await_count == 2
+
+
+def test_sending_the_voice_note_is_retried_once_then_the_answer_comes_as_text(world):
+    press("consent:yes")
+    m = message()
+    m.reply_voice.side_effect = [TimedOut(), None]
+    assert texts(send(m)) == [WAIT, world.answer.line(DAY)]
+    m = message()
+    m.reply_voice.side_effect = NetworkError("lost")
+    assert texts(send(m)) == [WAIT, world.answer.spoken(DAY)] and m.reply_voice.await_count == 2
+
+
+def test_network_message_when_the_answer_cannot_be_sent_in_any_form(world):
+    press("consent:yes")
+    m = message()
+    m.reply_voice.side_effect = TimedOut()
+
+    async def only_short_messages(text, **_):
+        if text not in (WAIT, NETWORK):
+            raise TimedOut()
+    m.reply_text.side_effect = only_short_messages
+    assert texts(send(m))[-1] == NETWORK
+    assert world.calls[-1] == ("remember", USER, WORDS, DAY)
+
+
+def test_a_dead_network_never_crashes_the_turn_or_loses_the_words(world):
+    press("consent:yes")
+    m = message()
+    m.reply_voice.side_effect = m.reply_text.side_effect = m.chat.send_action.side_effect = TimedOut()
+    send(m)
+    assert texts(m).count(WAIT) == 1 and world.calls[-1] == ("remember", USER, WORDS, DAY)
+
+
+@pytest.mark.parametrize("kind", ["text", "photo"])
+def test_farmer_is_told_when_gemini_cannot_be_reached_and_the_words_are_kept(world, understood, monkeypatch, kind):
+    press("consent:yes")
+    offline = AsyncMock(side_effect=advisor.GeminiOffline("ConnectError"))
+    monkeypatch.setattr(bot.advisor, "advise", offline)
+    monkeypatch.setattr(bot.photo, "look", offline)
+    if kind == "text":
+        bot.to_confirm[USER] = "blast"
+        m = send(message())
+        assert bot.to_confirm == {USER: "blast"}  # so a resent "yes" still means the same photo
+    else:
+        m = incoming("photo", AsyncMock())
+    assert texts(m) == [NETWORK] and world.calls[-1][0] == "remember"
+    m.reply_voice.assert_not_awaited()
+
+
+@pytest.mark.parametrize("slow, waits", [(0.01, 1), (60, 0)])
+def test_slow_steps_bring_one_wait_message_and_are_not_cut_off(world, monkeypatch, slow, waits):
+    press("consent:yes")
+    monkeypatch.setattr(bot, "SLOW", slow)
+
+    async def speak(_):
+        await asyncio.sleep(0.05)
+        return b"OggS"
+
+    async def advise(*_):
+        await asyncio.sleep(0.05)
+        return world.answer
+    monkeypatch.setattr(bot.speech, "speak", speak)
+    monkeypatch.setattr(bot.advisor, "advise", advise)
+    m = send(message())
+    assert texts(m) == [WAIT] * waits + [world.answer.line(DAY)]
+    m.reply_voice.assert_awaited_once()
+
+
+def test_recording_status_repeats_until_the_answer_and_stops_before_saving(world, monkeypatch):
+    press("consent:yes")
+    monkeypatch.setattr(bot, "ACTION_EVERY", 0.01)
+    m, seen = message(), []
+
+    async def advise(*_):
+        await asyncio.sleep(0.1)
+        return world.answer
+
+    async def save(*_):
+        seen.append(m.chat.send_action.await_count)
+        await asyncio.sleep(0.05)
+        seen.append(m.chat.send_action.await_count)
+    monkeypatch.setattr(bot.advisor, "advise", advise)
+    monkeypatch.setattr(bot, "_save", save)
+    send(m)
+    assert seen[0] == seen[1] >= 3
+    assert {c.args[0] for c in m.chat.send_action.await_args_list} == {ChatAction.RECORD_VOICE}
+
+
+def test_old_messages_get_an_apology_in_voice_and_text(world):
+    press("consent:yes")
+    m = send(message(minutes_old=3))
+    assert bot.speech.speak.await_args.args[0].startswith(SORRY) and texts(m)[0].startswith(SORRY)
+    m = send(message(minutes_old=1))
+    assert SORRY not in bot.speech.speak.await_args.args[0] + texts(m)[0]
+
+
+def test_old_commands_and_old_error_replies_get_an_apology(world, understood):
+    m = message(minutes_old=10)
+    asyncio.run(bot.start(SimpleNamespace(message=m, effective_user=SimpleNamespace(id=USER)), None))
+    assert texts(m) == [f"{SORRY}। {bot.WELCOME}"] and m.reply_text.await_args.kwargs["reply_markup"]
+    assert texts(send(message(minutes_old=10))) == [f"{SORRY}। {bot.ASK_CONSENT}"]
+
+
+def test_a_button_press_survives_network_trouble(world):
+    query = press("consent:yes", answer=BadRequest("Query is too old"), edit_message_text=[TimedOut(), None])
+    assert state.has_consent(USER) and texts(query.message) == [WAIT]
+    query = press("consent:yes", edit_message_text=[TimedOut(), BadRequest("Message is not modified")])
+    assert texts(query.message) == [WAIT]  # the first try did arrive
+    query = press("forget:yes", edit_message_text=TimedOut())
+    assert texts(query.message) == [WAIT, NETWORK] and not state.has_consent(USER)
+
+
+def test_telegram_gets_generous_timeouts(monkeypatch):
+    built = []
+    for key in bot.KEYS:
+        monkeypatch.setenv(key, "1:x")
+    monkeypatch.setattr(bot, "load_dotenv", lambda: None)
+    monkeypatch.setattr(bot.logging, "basicConfig", lambda **_: None)
+    monkeypatch.setattr(bot.Application, "run_polling", lambda app, **_: built.append(app))
+    bot.main()
+    for request in built[0].bot._request:  # one for get_updates, one for everything else
+        limit = request._client.timeout
+        assert (limit.connect, limit.read, limit.write, limit.pool) == (20, 30, 30, 10)
 
 
 def test_long_voice_notes_are_refused_politely(world):
