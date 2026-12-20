@@ -46,6 +46,7 @@ SCHEMA = {
         "plot_katha": {"type": "number", "description": "Kathas in the size of the plot being treated, else 0."},
         "changed": {"type": "string", "enum": ["none", "crop", "plot", "season"]},
         "old_fact": {"type": "string", "description": "The outdated fact copied exactly from memory, or empty."},
+        "spray_fact": {"type": "string", "description": "The spray line the farmer asks about, copied from memory, or empty."},
         "plots_heard": {"type": "array", "description": "The farmer's own plots, as described in their words now.",
                         "items": {"type": "object", "properties": {
                             "name": {"type": "string", "description": "Short Bengali name for where it is, or empty."},
@@ -54,7 +55,7 @@ SCHEMA = {
                             "required": ["name", "acre", "bigha", "katha", "crop"]}},
     },
     "required": ["advice", "speak", "next_step", "when", "treatment_id", "last_spray_date", "harvest_date",
-                 "plot_acre", "plot_bigha", "plot_katha", "changed", "old_fact", "plots_heard"],
+                 "plot_acre", "plot_bigha", "plot_katha", "changed", "old_fact", "spray_fact", "plots_heard"],
 }
 
 # Any measured amount or chemical name in Gemini's own words is refused. A unit counts only after a number,
@@ -81,6 +82,15 @@ class BadAnswer(ValueError):
 
 
 @dataclass
+class SprayRecord:
+    """A spray the farmer reported earlier, read from memory by code."""
+    day: date  # when they said it
+    fact: str  # the line in memory
+    medicine_bn: str = ""  # set only when the line names exactly one agronomy.json product
+    words: str = ""  # the farmer's own sentence
+
+
+@dataclass
 class Answer:
     advice: str
     next_step: str
@@ -92,22 +102,29 @@ class Answer:
     plots_heard: list[dict] = field(default_factory=list)  # for the profile: name, size, unit, crop
     speak: str = ""  # Gemini's short version, to be heard
     from_photo: bool = False
+    sprayed: SprayRecord | None = None  # when the farmer asks about a past spray
 
     def voice(self, today: date) -> str:
         """What is spoken: the diagnosis, the next step and the safety reminder, at most MAX_SPOKEN characters."""
         reminders = [CHECK_SIGNS] * bool(self.treatment and self.from_photo) + [GLOVES] * bool(self.treatment) + [DETAILS]
-        room = MAX_SPOKEN - len(" ".join(reminders)) - 1
+        record = ""
+        if self.sprayed and self.sprayed.medicine_bn and not self.treatment:  # with a new spray, it is only in the text
+            record = f"খাতায় আছে, {bengali_day(self.sprayed.day, today)}: {self.sprayed.medicine_bn}।"
+        room = MAX_SPOKEN - len(" ".join([record, *reminders])) - 1
         said, day = shorten(self.speak, room), bengali_day(self.when, today)
         if self.treatment:
             if said != shorten(self.speak, MAX_SPOKEN * 10) or not _fits(said, self.treatment):
                 said = f"{self.treatment['disease_bn']} মনে হচ্ছে, {day} স্প্রে করুন।"
         elif not said or _SPRAY_NOW.search(said):
             said = shorten(f"{day}, {self.next_step.rstrip('।')}।", room)
-        return " ".join(x for x in (said, *reminders) if x)
+        return " ".join(x for x in (record, said, *reminders) if x)
 
     def text(self, today: date) -> str:
         """What is written: everything, with the dose and safety taken from agronomy.json."""
         lines = [self.advice]
+        if (s := self.sprayed) and (s.medicine_bn or s.words):
+            lines.append(f"📒 আপনার খাতায়, {bengali_day(s.day, today)}: "
+                         + " ".join(x for x in (s.medicine_bn and f"{s.medicine_bn}।", s.words and f"“{s.words}”") if x))
         if t := self.treatment:
             gap = (f"আবার স্প্রে দরকার হলে অন্তত {bengali_number(t['interval_days'])} দিন পরে।" if t["interval_days"] else
                    "আবার স্প্রে দরকার মনে হলে আগে কৃষি দপ্তরের কর্মীকে জিজ্ঞেস করুন।")
@@ -225,6 +242,8 @@ not sprayed for, choose the treatment_id for those signs again.
 harvest_date: only if the farmer said when they will harvest. Else empty.
 changed: only when the farmer's words now contradict or replace a fact in memory about their crop, plot or season.
 Copy that single fact exactly from the "What is known" list into old_fact. New extra information is not a change.
+spray_fact: only when the farmer asks when they sprayed or which medicine they used. Copy the one line from memory that
+reports that spray, exactly. The app then shows the medicine's name, so answer the rest and never say you can't name it.
 plots_heard: one entry for each of the farmer's own plots that their words now describe, never from memory alone. Use 0
 or empty for anything they did not say. Names already in use: {", ".join(plot_names) or "none"}. Reuse one for the same plot.
 
@@ -294,7 +313,7 @@ async def _post(request: dict, seconds: float) -> httpx.Response:
         raise AdvisorError(type(e).__name__) from None
 
 
-def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = None) -> Answer:
+def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = None, memory: str = "") -> Answer:
     """Turn Gemini's JSON into an Answer, or raise BadAnswer saying which rule it broke."""
     if not isinstance(raw, dict):
         raise BadAnswer("not an object")
@@ -331,7 +350,25 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
 
     changed = raw.get("changed") if raw.get("changed") in ("crop", "plot", "season") else "none"
     return Answer(advice, step, when, treatment, changed, str(raw.get("old_fact") or "").strip(), _plot(raw),
-                  _plots_heard(raw), speak)
+                  _plots_heard(raw), speak, sprayed=_spray_record(str(raw.get("spray_fact") or ""), memory, today))
+
+
+_MEMORY_LINE = re.compile(r'^- (?:The user: ")?\[(\d{4}-\d\d-\d\d)\] (.+?)"?$', re.M)
+
+
+def _spray_record(picked: str, memory: str, today: date) -> SprayRecord | None:
+    """Gemini only points at a line. It counts if it really is in memory and is about a spray; code reads the rest."""
+    picked = re.sub(r'^(?:- )?(?:The user: "?)?(?:\[[\d-]+\] )?', "", unicodedata.normalize("NFC", picked).strip()).strip('" ')
+    for day, fact in _MEMORY_LINE.findall(unicodedata.normalize("NFC", memory)):
+        if len(picked) < 10 or picked not in fact or not re.search(r"spray|স্প্রে", fact, re.I):
+            continue
+        if (said := _day({"day": day}, "day")) > today:
+            continue
+        named = set(re.findall(r"[a-z]+(?:azole|strobin|carb|zeb|thrin|phos|mycin|cloprid|azim|fuzate)\b", fact.lower()))
+        medicine = next((t["product_bn"] for t in TREATMENTS.values()
+                         if named == set(re.findall(r"[a-z]{5,}", t["product"].lower())) or t["product_bn"] in fact), "")
+        return SprayRecord(said, fact, medicine, fact if re.search(r"[\u0980-\u09ff]", fact) else "")
+    return None
 
 
 def _plots_heard(raw: dict) -> list[dict]:
@@ -396,7 +433,8 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
     for model, thinking, seconds in attempts():
         user = words + (f"\n\n[App check: the last draft was refused: {problem}. Fix that.]" if problem else "")
         try:
-            return check(await _gemini(model, thinking, seconds, system, user, SCHEMA), today, memory_ok, only)
+            return check(await _gemini(model, thinking, seconds, system, user, SCHEMA), today, memory_ok, only,
+                         memory)
         except BadAnswer as e:
             problem, offline = str(e), False
             log.warning("%s answer refused: %s", model, problem)

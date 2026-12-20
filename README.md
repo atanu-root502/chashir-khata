@@ -88,6 +88,8 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 - Nothing is processed or stored before the farmer agrees. Use synthetic farmers only.
 - Gemini cannot write a dose. It picks an entry in [agronomy.json](agronomy.json) and code adds the product, dose and
   safety. Answers that name a chemical or an amount are refused, and so is a spray too soon after the last one or too close to harvest.
+- When the farmer asks what they sprayed, Gemini only points at the line in memory. Code checks that the line is there and
+  shows the medicine and the farmer's own words.
 - Each entry links its source. **An agronomist has not reviewed them yet, so this is a demo and not field advice.**
 - **A photo diagnosis is a hint, not a lab-confirmed result.** Brown spot and blast look alike, and Gemini mixed them up
   in our tests. That is why it looks twice and the farmer is always asked to check the signs.

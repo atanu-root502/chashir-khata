@@ -362,12 +362,22 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
     """Send the answer, or say the network failed if there is none. Either way, keep the farmer's words."""
     try:
         if answer:
+            await _add_farmer_words(chat, user, answer.sprayed)
             await _speak_and_write(chat, _named(user, answer.voice(today)), _named(user, answer.text(today)))
         else:
             await chat.network_problem()
     finally:
         chat.done()
         await _save(chat, user, words, answer, today)
+
+
+async def _add_farmer_words(chat: Exchange, user: int, spray: advisor.SprayRecord | None) -> None:
+    """When the farmer asks about a past spray, show what they said then, in their own words."""
+    if spray and not spray.words:
+        try:
+            spray.words = await chat.step(asyncio.to_thread(memory.farmer_words, user, spray.fact)) or ""
+        except GeniffyError:
+            pass  # the medicine's name is still shown if it is known
 
 
 async def _photo(chat: Exchange) -> bytes | None:

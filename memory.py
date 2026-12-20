@@ -1,5 +1,6 @@
 """The only file that talks to Geniffy. One space per farmer: user_<telegram_user_id>."""
 import logging
+import re
 from contextlib import contextmanager
 from datetime import date, datetime
 from difflib import SequenceMatcher
@@ -64,14 +65,30 @@ def correct(user_id, old_fact: str, farmer_words: str, day: date) -> bool:
 
     Geniffy dates a correction by the real day, so also remember() the same words to give them their own date.
     """
-    with _logged("search"):
-        found = space_for(user_id).search(old_fact, limit=5)
-    best = max(found, key=lambda m: _similarity(m.text, old_fact), default=None)
-    if best is None or _similarity(best.text, old_fact) < 0.6:
+    best = _closest(user_id, old_fact)
+    if best is None:
         return False
     with _logged("correct"):
         space_for(user_id).memories.correct(best.id, _dated(farmer_words, day))
     return True
+
+
+def _closest(user_id, fact: str):
+    """The stored memory that says this, or None when none clearly does."""
+    with _logged("search"):
+        found = space_for(user_id).search(fact, limit=5)
+    best = max(found, key=lambda m: _similarity(m.text, fact), default=None)
+    return best if best and _similarity(best.text, fact) >= 0.6 else None
+
+
+def farmer_words(user_id, fact: str) -> str | None:
+    """The farmer's own sentence behind a stored fact."""
+    best = _closest(user_id, fact)
+    if best is None:
+        return None
+    with _logged("get"):
+        quote = space_for(user_id).memories.get(best.id).memory.quote or ""
+    return re.sub(r"^\[[\d-]+\]\s*", "", quote).strip() or None
 
 
 def name_fact(name: str) -> str:

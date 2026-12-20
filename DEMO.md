@@ -14,8 +14,9 @@ Each answer is a short voice note, then a text with the details. Use synthetic f
 7. Say: "আজ নদীর ধারের জমিতে অ্যাজক্সিস্ট্রবিন আর ট্রাইসাইক্লাজোল মেশানো ওষুধ স্প্রে করেছি।" This is the **save**.
 8. Wait 1 minute while Geniffy learns it. Then stop and restart the bot.
 9. `/date 2026-09-20`. This is the **return**, ten days later.
-10. Say: "কবে স্প্রে করেছিলাম আর কী ওষুধ দিয়েছিলাম? দাগ এখন কমেছে।" The bot **retrieves** the spray from ten days ago and
-    **continues** with the next step. It does not name the medicine here, because Gemini may not write chemical names.
+10. Say: "কবে স্প্রে করেছিলাম আর কী ওষুধ দিয়েছিলাম? দাগ এখন কমেছে।" The bot **retrieves** the spray, names the
+    medicine and the date from the diary, and **continues** with the next step. Code adds the name from memory; Gemini
+    may not write chemical names.
 11. `/memory` shows everything it knows, the medicine included.
 12. Say: "আমার নাম আসলে সুশীল কুমার বিশ্বাস।" Then `/profile` shows the new name and the plot.
 13. `/forget`, then confirm. It erases the memory and the profile.
