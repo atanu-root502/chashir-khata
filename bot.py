@@ -31,7 +31,7 @@ LATE = timedelta(minutes=2)  # a reply later than this starts with an apology
 
 WELCOME = ("নমস্কার! আমি চাষির খাতা 🌾\n"
            "আপনার জমি, ফসল, স্প্রে আর ক্ষতির কথা মনে রেখে পরামর্শ দিই।\n\n"
-           "রাজি হলে আপনার কথা লেখা করে খাতায় (Geniffy) জমা থাকবে। কথা বোঝা ও উত্তর দেওয়ার জন্য তা "
+           "রাজি হলে আপনার কথা লেখা করে খাতায় (Geniffy) জমা থাকবে। নাম আর জমির হিসেব বটের নিজের কাছেও থাকবে। কথা বোঝা ও উত্তর দেওয়ার জন্য তা "
            "Sarvam আর Google Gemini-তেও যাবে। ছবি পাঠালে তা শুধু Gemini দেখবে, খাতায় জমা থাকবে না। যখন খুশি /forget লিখে সব মুছতে পারবেন।\n"
            "এটি পরীক্ষামূলক: আসল নাম বা ফোন নম্বর বলবেন না।\n\nআপনি কি রাজি?")
 AGREED = "ধন্যবাদ! 🎤 মাইক চেপে বলুন: কোন জমিতে কী ফসল, আর কী সমস্যা।"
@@ -198,6 +198,26 @@ async def show_memory(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         await chat.say(f"📒 আপনার খাতায় যা আছে:\n\n{shown}"[:4000])
 
 
+async def show_profile(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    chat, user = Exchange(update.message), update.effective_user.id
+    profile = state.profile(user)
+    if not profile or not profile["consent"]:
+        await chat.say(ASK_CONSENT)
+        return
+    state.touch(user)
+    await chat.say(_profile_text(profile))
+
+
+def _profile_text(profile: dict) -> str:
+    lines = ["👤 আপনার পরিচয়", "", f"নাম: {profile['name'] or 'এখনও জানি না'}"]
+    for plot in profile["plots"]:
+        size = f"{advisor.bengali_number(plot['size'])} {advisor.UNITS_BN[plot['unit']]}" if plot["size"] else ""
+        lines.append(f"🌾 {plot['name']}: " + (", ".join(x for x in (size, plot["crop"]) if x) or "আর কিছু জানি না"))
+    if not profile["plots"]:
+        lines.append("জমি: এখনও জানি না। কোন জমি কত বিঘা, কী ফসল, বলুন।")
+    return "\n".join([*lines, "", "সব কথা দেখতে /memory, সব মুছতে /forget।"])
+
+
 async def set_date(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Demo clock: /date YYYY-MM-DD, /date off to return to the real date, /date to see it."""
     chat, user = Exchange(update.message), update.effective_user.id
@@ -217,6 +237,7 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         if not state.has_consent(user):
             await chat.say(ASK_CONSENT)
             return
+        state.touch(user)
         words = await _words(chat)
         if not words:
             return
@@ -225,7 +246,8 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         hinted = to_confirm.pop(user, None)
         try:
             answer = await chat.step(advisor.advise(notes, words, today, memory_ok,
-                                                    photo.confirm_note(hinted) if hinted else ""))
+                                                    photo.confirm_note(hinted) if hinted else "",
+                                                    plot_names=_plot_names(user)))
         except advisor.GeminiOffline:
             answer = None
             if hinted:
@@ -240,6 +262,7 @@ async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         if not state.has_consent(user):
             await chat.say(ASK_CONSENT)
             return
+        state.touch(user)
         jpeg = await _photo(chat)
         if not jpeg:
             return
@@ -251,7 +274,7 @@ async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         except advisor.GeminiOffline:
             answer = None
         if answer and not caption:
-            answer.changed = "none"  # a photo alone never corrects what the farmer said
+            answer.changed, answer.plots_heard = "none", []  # a photo alone never changes what the farmer said
         await _finish(chat, user, photo.record(caption), answer, today)
 
 
@@ -266,10 +289,15 @@ async def _judge_photo(chat: Exchange, user: int, jpeg: bytes, caption: str, not
         to_confirm[user] = sighting.issue
         return photo.ask_to_confirm(sighting.issue, today)
     answer = await chat.step(advisor.advise(notes, caption or "(ছবি পাঠিয়েছি)", today, memory_ok,
-                                            photo.sure_note(sighting), only=sighting.issue))
+                                            photo.sure_note(sighting), only=sighting.issue,
+                                            plot_names=_plot_names(user)))
     if answer.treatment:
         answer.advice += " " + photo.check_signs_first(sighting.issue)
     return answer
+
+
+def _plot_names(user: int) -> list[str]:
+    return [plot["name"] for plot in state.profile(user)["plots"]]
 
 
 async def _recall(chat: Exchange, user: int, cue: str) -> tuple[str, bool]:
@@ -363,6 +391,8 @@ async def _save(chat: Exchange, user: int, words: str, answer: advisor.Answer | 
             fixed = await asyncio.to_thread(memory.correct, user, answer.old_fact, words, today)
             log.info("%s changed, old fact %s", answer.changed, "corrected" if fixed else "not found")
         await asyncio.to_thread(memory.remember, user, words, today)
+        if answer:
+            state.add_plots(user, answer.plots_heard)
     except GeniffyError:
         await chat.say(NOT_SAVED)
 
@@ -400,6 +430,7 @@ def main() -> None:
     private = filters.ChatType.PRIVATE  # never in groups: one farmer, one space
     app.add_handler(CommandHandler("start", start, private))
     app.add_handler(CommandHandler("memory", show_memory, private))
+    app.add_handler(CommandHandler("profile", show_profile, private))
     app.add_handler(CommandHandler("forget", ask_forget, private))
     app.add_handler(CommandHandler("date", set_date, private))
     app.add_handler(CallbackQueryHandler(pressed, pattern=r"^(consent|forget):(yes|no)$"))

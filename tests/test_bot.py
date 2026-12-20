@@ -101,7 +101,7 @@ async def _two_retries_at_once(*_, **__):
 def test_farmer_is_asked_to_wait_once_while_gemini_is_retried(world, monkeypatch, kind):
     press("consent:yes")
     if kind == "text":
-        async def advise(*_):
+        async def advise(*_, **__):
             await _two_retries_at_once()
             return world.answer
         monkeypatch.setattr(bot.advisor, "advise", advise)
@@ -241,7 +241,7 @@ def test_slow_steps_bring_one_wait_message_and_are_not_cut_off(world, monkeypatc
         await asyncio.sleep(0.05)
         return b"OggS"
 
-    async def advise(*_):
+    async def advise(*_, **__):
         await asyncio.sleep(0.05)
         return world.answer
     monkeypatch.setattr(bot.speech, "speak", speak)
@@ -256,7 +256,7 @@ def test_recording_status_repeats_until_the_answer_and_stops_before_saving(world
     monkeypatch.setattr(bot, "ACTION_EVERY", 0.01)
     m, seen = message(), []
 
-    async def advise(*_):
+    async def advise(*_, **__):
         await asyncio.sleep(0.1)
         return world.answer
 

@@ -18,6 +18,7 @@ the crop and the spray, judges the result, and gives the next step.
 - Remembers plots, crops, sprays and damage, and picks up where the farmer left off.
 - Gives the spray dose per acre and for the farmer's own plot, in bigha, katha or acres.
 - Ends every answer with one next step and its date.
+- Shows the farmer's profile, with their plots, sizes and crops, on `/profile`.
 
 ## How one turn works
 
@@ -54,6 +55,10 @@ All Geniffy code is in [memory.py](memory.py). Each farmer has their own space, 
 The briefing goes into the prompt inside `<memory>` tags, as notes and not instructions: [advisor.py](advisor.py) `_prompt`.
 Geniffy errors are logged with their X-Request-ID.
 
+[state.py](state.py) keeps one small row per farmer in a local SQLite file: name, consent, demo date, when they were last
+here, and their plots. It is only a cache for `/profile`; Geniffy is the memory, and advice never uses a size or crop from the
+cache. `/forget` erases both.
+
 ## Run it
 
 Needs Python 3.11+ and ffmpeg.
@@ -82,7 +87,7 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 
 ## Commands
 
-`/start` consent · `/memory` what it remembers · `/forget` erase everything · `/date YYYY-MM-DD` demo clock (`/date off` for the real date)
+`/start` consent · `/memory` what it remembers · `/profile` name and plots · `/forget` erase everything · `/date YYYY-MM-DD` demo clock (`/date off` for the real date)
 
 ## Safety
 
