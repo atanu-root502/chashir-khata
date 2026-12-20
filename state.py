@@ -82,6 +82,11 @@ def set_today(user_id: int, day: date | None) -> None:
     _set(user_id, "demo_date", day.isoformat() if day else None)
 
 
+def set_name(user_id: int, name: str | None) -> None:
+    """None means the bot is waiting for a name. Empty means it asked and the farmer did not give one."""
+    _set(user_id, "name", name)
+
+
 def touch(user_id: int) -> None:
     """Note that the farmer was here. Never creates a row."""
     with _db() as db:

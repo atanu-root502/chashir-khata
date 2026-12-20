@@ -29,6 +29,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(bot.memory, "correct", lambda u, *a: calls.append(("correct", u, *a)) or True)
     monkeypatch.setattr(bot.memory, "forget", lambda u: calls.append(("forget", u)))
     monkeypatch.setattr(bot.advisor, "advise", AsyncMock(return_value=answer))
+    monkeypatch.setattr(bot.advisor, "read_name", AsyncMock(return_value=advisor.NameHeard("", more=True)))
     monkeypatch.setattr(bot.speech, "speak", AsyncMock(return_value=b"OggS"))
     state.set_today(USER, DAY)
     return SimpleNamespace(calls=calls, answer=answer)

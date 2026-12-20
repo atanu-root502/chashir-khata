@@ -100,6 +100,7 @@ def test_profile_is_shown_in_bengali_and_needs_consent():
 
 def test_a_turn_fills_the_profile_only_after_geniffy_has_the_words(monkeypatch):
     state.set_consent(USER, True)
+    state.set_name(USER, "")
     answer = advisor.Answer("ক্ষেত দেখুন।", "আবার দেখুন", DAY, plots_heard=[RIVER])
     monkeypatch.setattr(bot.memory, "recall", lambda *_: "notes")
     monkeypatch.setattr(bot.advisor, "advise", AsyncMock(return_value=answer))

@@ -18,6 +18,7 @@ the crop and the spray, judges the result, and gives the next step.
 - Remembers plots, crops, sprays and damage, and picks up where the farmer left off.
 - Gives the spray dose per acre and for the farmer's own plot, in bigha, katha or acres.
 - Ends every answer with one next step and its date.
+- Asks the farmer's name once, calls them by it, and changes it when they say it was wrong.
 - Shows the farmer's profile, with their plots, sizes and crops, on `/profile`.
 
 ## How one turn works
@@ -49,6 +50,7 @@ All Geniffy code is in [memory.py](memory.py). Each farmer has their own space, 
 | `recall` | `briefing(cue=...)` | before every answer, in [bot.py](bot.py) `heard` |
 | `remember` | `memories.add(messages=..., said_at=...)` | after every answer, the farmer's words only |
 | `correct` | `search()` then `memories.correct()` | the farmer's crop, plot or season changed; the new words are also saved with their date |
+| `correct_name` | `search()`, `memories.get()`, then `memories.correct()` | the farmer says their name is different |
 | `context` | `context()` | `/memory` |
 | `forget` | `forget_space()` | `/forget`, after a confirmation |
 
@@ -74,7 +76,7 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 
 ## Demo (about 3 minutes)
 
-1. `/start`, then tap **হ্যাঁ, রাজি**.
+1. `/start`, then tap **হ্যাঁ, রাজি**. The bot asks your name: say or type a made-up one, such as "রহিমদা".
 2. `/date 2026-09-10`. Say: "আমার নদীর ধারের দুই বিঘা জমিতে স্বর্ণ ধান। পাতায় ছোট গোল তিলের মতো বাদামি দাগ, মাঝখানটা ধূসর, চারপাশে হলুদ।"
    The bot advises a spray.
 3. Say which product you sprayed today. **Save** is done; give Geniffy up to a minute to learn it.

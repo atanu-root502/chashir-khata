@@ -74,6 +74,22 @@ def correct(user_id, old_fact: str, farmer_words: str, day: date) -> bool:
     return True
 
 
+def name_fact(name: str) -> str:
+    return f"আমার নাম {name}।"
+
+
+def correct_name(user_id, old: str, new: str, day: date) -> bool:
+    """Retire the farmer's old name. Found by their own words, because Geniffy rewords and transliterates names."""
+    with _logged("search"):
+        memories = space_for(user_id).memories
+        found = [m for m in space_for(user_id).search("the farmer's own name", limit=10)
+                 if name_fact(old) in (memories.get(m.id).memory.quote or "")]
+    with _logged("correct"):
+        for m in found:
+            memories.correct(m.id, _dated(name_fact(new), day))
+    return bool(found)
+
+
 def _similarity(a: str, b: str) -> float:
     a, b = a.casefold().strip(), b.casefold().strip()
     if a and a in b:

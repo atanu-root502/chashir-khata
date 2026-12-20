@@ -52,6 +52,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(bot.speech, "speak", AsyncMock(return_value=b"OggS"))
     state.set_today(USER, DAY)
     state.set_consent(USER, True)
+    state.set_name(USER, "")  # asked, and not given
     return w
 
 

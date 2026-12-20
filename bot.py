@@ -34,7 +34,10 @@ WELCOME = ("নমস্কার! আমি চাষির খাতা 🌾\n
            "রাজি হলে আপনার কথা লেখা করে খাতায় (Geniffy) জমা থাকবে। নাম আর জমির হিসেব বটের নিজের কাছেও থাকবে। কথা বোঝা ও উত্তর দেওয়ার জন্য তা "
            "Sarvam আর Google Gemini-তেও যাবে। ছবি পাঠালে তা শুধু Gemini দেখবে, খাতায় জমা থাকবে না। যখন খুশি /forget লিখে সব মুছতে পারবেন।\n"
            "এটি পরীক্ষামূলক: আসল নাম বা ফোন নম্বর বলবেন না।\n\nআপনি কি রাজি?")
-AGREED = "ধন্যবাদ! 🎤 মাইক চেপে বলুন: কোন জমিতে কী ফসল, আর কী সমস্যা।"
+ASK_NAME = ("ধন্যবাদ! আপনার নাম কী?\n\n🎤 বলুন বা লিখুন। যে নামে ডাকলে ভালো লাগে, যেমন রহিমদা বা মিনাদি। "
+            "এটি পরীক্ষামূলক, তাই মনগড়া নাম দিন।")
+NAME_HEARD = "ধন্যবাদ, {}! এবার মাইক চেপে বলুন: কোন জমিতে কী ফসল, আর কী সমস্যা।"
+NAME_CHANGED = "ঠিক আছে, {}। নামটা ঠিক করে নিলাম।"
 DECLINED = "ঠিক আছে, কিছুই জমা রাখব না। মত বদলালে /start লিখুন।"
 ASK_CONSENT = "আগে আপনার অনুমতি দরকার। /start লিখুন।"
 TOO_LONG = "একটু ছোট করে বলুন, ৩০ সেকেন্ডের মধ্যে। 🎤"
@@ -141,7 +144,9 @@ class Exchange:
 
 
 async def start(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
-    await Exchange(update.message).say(WELCOME, reply_markup=_buttons("✅ হ্যাঁ, রাজি", "❌ না", "consent"))
+    profile = state.profile(update.effective_user.id) or {}
+    welcome = WELCOME.replace("নমস্কার!", f"নমস্কার {profile['name']}!", 1) if profile.get("name") else WELCOME
+    await Exchange(update.message).say(welcome, reply_markup=_buttons("✅ হ্যাঁ, রাজি", "❌ না", "consent"))
 
 
 async def ask_forget(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -159,7 +164,10 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     async with turn[user]:
         if action == "consent":
             state.set_consent(user, choice == "yes")
-            reply = AGREED if choice == "yes" else DECLINED
+            name = state.profile(user)["name"]
+            if choice == "yes" and not name:
+                state.set_name(user, None)  # their next message is read as the answer
+            reply = DECLINED if choice == "no" else NAME_HEARD.format(name) if name else ASK_NAME
         elif choice == "no":
             reply = KEPT
         else:
@@ -195,7 +203,7 @@ async def show_memory(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await chat.say(TRY_LATER)
             return
         shown = await chat.step(advisor.in_bengali(notes)) or notes
-        await chat.say(f"📒 আপনার খাতায় যা আছে:\n\n{shown}"[:4000])
+        await chat.say(_named(user, f"আপনার খাতায় যা আছে:\n\n{shown}", "📒 ")[:4000])
 
 
 async def show_profile(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -241,7 +249,9 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         words = await _words(chat)
         if not words:
             return
-        today = state.today(user)
+        today, name = state.today(user), state.profile(user)["name"]
+        if (name is None or _about_name(words)) and await _hear_name(chat, user, words, name, today):
+            return
         notes, memory_ok = await _recall(chat, user, words)
         hinted = to_confirm.pop(user, None)
         try:
@@ -296,6 +306,46 @@ async def _judge_photo(chat: Exchange, user: int, jpeg: bytes, caption: str, not
     return answer
 
 
+def _named(user: int, text: str, start: str = "") -> str:
+    """Address the farmer the way they asked to be called."""
+    name = (state.profile(user) or {}).get("name")
+    return f"{start}{name}, {text}" if name else start + text
+
+
+def _about_name(words: str) -> bool:
+    return "নাম" in words and any(me in words for me in ("আমার", "আমি", "আমাকে", "আমায়"))
+
+
+async def _hear_name(chat: Exchange, user: int, words: str, known: str | None, today: date) -> bool:
+    """Learn or change the farmer's name. True when these words held nothing else, so the turn is over."""
+    try:
+        heard = await chat.step(advisor.read_name(words))
+    except advisor.GeminiOffline:
+        await _finish(chat, user, words, None, today)
+        return True
+    if heard is None:
+        return False  # still waiting for the name; the usual turn gives the safe answer
+    if not heard.name:
+        if known is None:
+            state.set_name(user, "")  # they talked about something else: don't keep asking
+        return False
+    if heard.name != known:
+        try:
+            if known:
+                fixed = await chat.step(asyncio.to_thread(memory.correct_name, user, known, heard.name, today))
+                log.info("name changed, old fact %s", "corrected" if fixed else "not found")
+            await chat.step(asyncio.to_thread(memory.remember, user, memory.name_fact(heard.name), today))
+        except GeniffyError:
+            await chat.say(NOT_SAVED)
+            return not heard.more
+        state.set_name(user, heard.name)  # after Geniffy, so the cache never knows more than the memory
+    if heard.more:
+        return False
+    reply = (NAME_CHANGED if known and known != heard.name else NAME_HEARD).format(heard.name)
+    await _speak_and_write(chat, reply, reply)
+    return True
+
+
 def _plot_names(user: int) -> list[str]:
     return [plot["name"] for plot in state.profile(user)["plots"]]
 
@@ -311,7 +361,7 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
     """Send the answer, or say the network failed if there is none. Either way, keep the farmer's words."""
     try:
         if answer:
-            await _reply(chat, answer, today)
+            await _speak_and_write(chat, _named(user, answer.spoken(today)), _named(user, answer.line(today)))
         else:
             await chat.network_problem()
     finally:
@@ -370,8 +420,7 @@ async def _words(chat: Exchange) -> str | None:
     return words
 
 
-async def _reply(chat: Exchange, answer: advisor.Answer, today: date) -> None:
-    spoken = answer.spoken(today)
+async def _speak_and_write(chat: Exchange, spoken: str, written: str) -> None:
     try:
         ogg = await chat.twice(lambda: speech.speak(chat.with_apology(spoken)))
         await chat.twice(lambda: chat.message.reply_voice(ogg))
@@ -380,7 +429,7 @@ async def _reply(chat: Exchange, answer: advisor.Answer, today: date) -> None:
         await chat.say(spoken)  # better to read it than to get nothing
         return
     try:
-        await chat.twice(lambda: chat.message.reply_text(chat.with_apology(answer.line(today))))
+        await chat.twice(lambda: chat.message.reply_text(chat.with_apology(written)))
     except Offline:
         log.error("the line under the voice note was not sent")  # they have the answer, so no need to ask again
 
