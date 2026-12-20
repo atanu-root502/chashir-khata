@@ -34,7 +34,7 @@ WELCOME = ("নমস্কার! আমি চাষির খাতা 🌾\n
            "রাজি হলে আপনার কথা লেখা করে খাতায় (Geniffy) জমা থাকবে। নাম আর জমির হিসেব বটের নিজের কাছেও থাকবে। কথা বোঝা ও উত্তর দেওয়ার জন্য তা "
            "Sarvam আর Google Gemini-তেও যাবে। ছবি পাঠালে তা শুধু Gemini দেখবে, খাতায় জমা থাকবে না। যখন খুশি /forget লিখে সব মুছতে পারবেন।\n"
            "এটি পরীক্ষামূলক: আসল নাম বা ফোন নম্বর বলবেন না।\n\nআপনি কি রাজি?")
-ASK_NAME = ("ধন্যবাদ! আপনার নাম কী?\n\n🎤 বলুন বা লিখুন। যে নামে ডাকলে ভালো লাগে, যেমন রহিমদা বা মিনাদি। "
+ASK_NAME = ("ধন্যবাদ! আপনার নাম কী?\n\n🎤 বলুন বা লিখুন। যে নামে ডাকলে ভালো লাগে, যেমন সুশীল বিশ্বাস বা বর্ষা বিশ্বাস। "
             "এটি পরীক্ষামূলক, তাই মনগড়া নাম দিন।")
 NAME_HEARD = "ধন্যবাদ, {}! এবার মাইক চেপে বলুন: কোন জমিতে কী ফসল, আর কী সমস্যা।"
 NAME_CHANGED = "ঠিক আছে, {}। নামটা ঠিক করে নিলাম।"
@@ -457,6 +457,22 @@ class HideKeys(logging.Formatter):
         return text
 
 
+COMMANDS = (  # the handlers and Telegram's command menu both come from here, so they always match
+    ("start", start, "শুরু করুন ও অনুমতি দিন"),
+    ("memory", show_memory, "খাতায় কী মনে রেখেছি"),
+    ("profile", show_profile, "আপনার প্রোফাইল দেখুন"),
+    ("forget", ask_forget, "সব তথ্য মুছে ফেলুন"),
+    ("date", set_date, "ডেমো তারিখ বদলান"),
+)
+
+
+async def _set_menu(app: Application) -> None:
+    try:
+        await app.bot.set_my_commands([(name, description) for name, _, description in COMMANDS])
+    except TelegramError as e:  # the commands work without the menu, so start anyway
+        log.warning("could not set the command menu: %s", type(e).__name__)
+
+
 def main() -> None:
     load_dotenv()
     missing = [k for k in KEYS if not os.environ.get(k)]
@@ -471,13 +487,10 @@ def main() -> None:
            # Generous limits for slow networks. media_write_timeout is the write limit for sending voice notes.
            .connect_timeout(20).read_timeout(30).write_timeout(30).media_write_timeout(30).pool_timeout(10)
            .get_updates_connect_timeout(20).get_updates_read_timeout(30).get_updates_write_timeout(30)
-           .get_updates_pool_timeout(10).build())
+           .get_updates_pool_timeout(10).post_init(_set_menu).build())
     private = filters.ChatType.PRIVATE  # never in groups: one farmer, one space
-    app.add_handler(CommandHandler("start", start, private))
-    app.add_handler(CommandHandler("memory", show_memory, private))
-    app.add_handler(CommandHandler("profile", show_profile, private))
-    app.add_handler(CommandHandler("forget", ask_forget, private))
-    app.add_handler(CommandHandler("date", set_date, private))
+    for name, handler, _ in COMMANDS:
+        app.add_handler(CommandHandler(name, handler, private))
     app.add_handler(CallbackQueryHandler(pressed, pattern=r"^(consent|forget):(yes|no)$"))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE
                                    & (filters.VOICE | filters.TEXT & ~filters.COMMAND), heard))

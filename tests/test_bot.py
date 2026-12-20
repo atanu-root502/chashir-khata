@@ -8,6 +8,7 @@ import pytest
 from geniffy import GeniffyError
 from telegram.constants import ChatAction
 from telegram.error import BadRequest, NetworkError, TimedOut
+from telegram.ext import CommandHandler
 
 import advisor
 import bot
@@ -303,7 +304,9 @@ def test_a_button_press_survives_network_trouble(world):
     assert texts(query.message) == [WAIT, NETWORK] and not state.has_consent(USER)
 
 
-def test_telegram_gets_generous_timeouts(monkeypatch):
+@pytest.fixture
+def app(monkeypatch):
+    """The real application that main() builds, without starting it."""
     built = []
     for key in bot.KEYS:
         monkeypatch.setenv(key, "1:x")
@@ -311,7 +314,25 @@ def test_telegram_gets_generous_timeouts(monkeypatch):
     monkeypatch.setattr(bot.logging, "basicConfig", lambda **_: None)
     monkeypatch.setattr(bot.Application, "run_polling", lambda app, **_: built.append(app))
     bot.main()
-    for request in built[0].bot._request:  # one for get_updates, one for everything else
+    return built[0]
+
+
+def test_the_command_menu_matches_the_handlers(app):
+    fake = SimpleNamespace(bot=SimpleNamespace(set_my_commands=AsyncMock()))
+    asyncio.run(app.post_init(fake))  # what Telegram is sent on startup
+    assert fake.bot.set_my_commands.await_args.args[0] == [
+        ("start", "শুরু করুন ও অনুমতি দিন"), ("memory", "খাতায় কী মনে রেখেছি"), ("profile", "আপনার প্রোফাইল দেখুন"),
+        ("forget", "সব তথ্য মুছে ফেলুন"), ("date", "ডেমো তারিখ বদলান")]
+    handled = [c for h in app.handlers[0] if isinstance(h, CommandHandler) for c in h.commands]
+    assert handled == ["start", "memory", "profile", "forget", "date"]
+
+
+def test_the_bot_still_starts_when_the_menu_cannot_be_set(app):
+    asyncio.run(app.post_init(SimpleNamespace(bot=SimpleNamespace(set_my_commands=AsyncMock(side_effect=TimedOut())))))
+
+
+def test_telegram_gets_generous_timeouts(app):
+    for request in app.bot._request:  # one for get_updates, one for everything else
         limit = request._client.timeout
         assert (limit.connect, limit.read, limit.write, limit.pool) == (20, 30, 30, 10)
 

@@ -1,4 +1,5 @@
 """Live: the brief's test (write, wait, find in the briefing, erase), plus separation and correction."""
+import re
 from datetime import date
 
 import pytest
@@ -38,12 +39,12 @@ def test_correct_leaves_memory_alone_without_a_clear_match(farmer):
 
 
 def test_a_changed_name_replaces_the_old_one(farmer):
-    learn(farmer, memory.name_fact("রহিমদা"))
+    learn(farmer, memory.name_fact("সুশীল বিশ্বাস"))
     learn(farmer, "আমার ছেলের নাম সুমন, সে আমার সঙ্গে জমিতে কাজ করে।")
-    assert memory.correct_name(farmer, "রহিমদা", "করিমদা", DAY)
-    learn(farmer, memory.name_fact("করিমদা"))
+    assert memory.correct_name(farmer, "সুশীল বিশ্বাস", "সুশীল কুমার বিশ্বাস", DAY)
+    learn(farmer, memory.name_fact("সুশীল কুমার বিশ্বাস"))
     for source in memory.space_for(farmer).sources.list().sources:
         memory.space_for(farmer).sources.wait(source.id)
     facts = " ".join(m.text for m in memory.space_for(farmer).memories.list().memories)
     print("\n" + facts)
-    assert "Karim" in facts and "Rahim" not in facts and "Suman" in facts
+    assert "Kumar" in facts and not re.search(r"Su\w+ Biswas", facts) and "Suman" in facts  # the old name is gone

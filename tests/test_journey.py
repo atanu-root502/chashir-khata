@@ -57,7 +57,7 @@ def test_voice_turn():
         ogg = asyncio.run(speech.speak(question))
         words = asyncio.run(speech.transcribe(ogg))
         answer = asyncio.run(advisor.advise(memory.NOTHING_KNOWN, words, DAY_0))
-        voice = "রহিমদা, " + answer.voice(DAY_0)
+        voice = "সুশীল বিশ্বাস, " + answer.voice(DAY_0)
         reply = asyncio.run(speech.speak(voice))
     except speech.SpeechError as e:
         if "HTTP 402" in str(e):
