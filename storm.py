@@ -1,7 +1,8 @@
 """Storm warnings: a preparation plan for this farmer's own plots.
 
-Code picks the steps from storm_playbook.json and their order. Gemini says what is in memory about each plot and may
-reword a step. Every plot must be backed by a line in memory, and a reworded step that loses its meaning is dropped.
+Code picks the steps from storm_playbook.json, their order, and which plot comes first: the one the farmer's own sentences
+say went under water or lies low. Gemini says what is in memory about each plot and may reword a step. Every plot must be
+backed by a line in memory, and a reworded step that loses its meaning is dropped.
 """
 import json
 import logging
@@ -15,6 +16,7 @@ from pathlib import Path
 import advisor
 import guard
 import guardrails
+from memory import Said
 
 log = logging.getLogger("storm")
 
@@ -34,8 +36,13 @@ def _bengali(pattern: str) -> re.Pattern:
 
 
 _STORM = _bengali(r"ঝড়|সাইক্লোন|নিম্নচাপ|তুফান|(?:ভারী|ভারি|প্রবল|অতি)\s*(?:বৃষ্টি|বর্ষণ)|cyclone|storm|heavy rain")
-_AT_RISK = _bengali(r"flood|waterlog|submerg|inundat|drown|under ?water|water (?:enter|came|stood|got)|low[- ]?l[ay]|low ground|damag|"
-                    r"ডুব|বন্যা|জল (?:ঢুক|জম|উঠ|দাঁড়)|নিচু|নীচু|ক্ষতি|নষ্ট")
+_WATER = _bengali(r"flood|waterlog|submerg|inundat|drown|under ?water|water (?:enter|came|stood|got)|low[- ]?l[ay]|low ground|"
+                  r"ডুব|বন্যা|জল (?:ঢুক|জম|উঠ|দাঁড়)|নিচু|নীচু")
+_AT_RISK = _bengali(rf"{_WATER.pattern}|damag|ক্ষতি|নষ্ট")
+_NOT = _bengali(r"(?:নি|না|নাই|নেই)(?![\u0980-\u09ff])")
+_SIZE = re.compile(r"[\u0980-\u09ff\d.]+\s+(?:বিঘা|কাঠা|একর|শতক)(?:র)?\s+")
+TOPICS = ("flooding, waterlogging, storm damage or low-lying land on one of the farmer's plots",)
+RELEVANT = _AT_RISK.pattern  # facts worth a closer look
 _DO_SPRAY = _bengali(r"(?:স্প্রে|ওষুধ|সার)\s+(?:করুন|দিন|ছিটিয়ে|ছড়িয়ে)")
 
 SCHEMA = {
@@ -70,17 +77,64 @@ def at_risk(text: str) -> bool:
     return bool(_AT_RISK.search(unicodedata.normalize("NFC", text)))
 
 
+def is_damage(s: Said) -> bool:
+    """Whether this reports flooding, damage or low ground, and does not deny it."""
+    if not s.words:
+        return at_risk(s.fact) and not re.search(r"\b(?:not|never|no)\b", s.fact, re.I)
+    return any(at_risk(c) and not _NOT.search(c) for c in guard.clauses(s.words))
+
+
+def sentence(words: str) -> str:
+    """The part of a message that tells of the damage, so that nothing else in it is shown."""
+    parts = [p.strip() for p in re.split(r"(?<=[।?!\n])", words) if p.strip()]
+    return " ".join(p for p in parts if at_risk(p)) or words
+
+
+def where(told: Sequence[Said], names: Sequence[str]) -> list[set[str]]:
+    """For each thing told, the plots its own words name. Empty when they name none of these."""
+    marks = {n: guard.landmarks(n) for n in names}
+    known = set().union(*marks.values())
+    here = [guard.plots_in(_SIZE.sub("", s.words), known) for s in told]  # a size may stand before the word for field
+    by_message: dict[str, set[str]] = {}
+    for s, found in zip(told, here):
+        by_message.setdefault(s.source, set()).update(found)
+
+    def named(s: Said, found: set[str]) -> set[str]:
+        if found or not s.source:
+            return {n for n in names if marks[n] & found}
+        # Geniffy cut the message into pieces, and the plot is in another one
+        rest = {n for n in names if marks[n] & by_message[s.source]}
+        return rest if len(rest) == 1 else set()
+    return [named(s, found) for s, found in zip(told, here)]
+
+
+def worst(reports: Sequence[Said]) -> advisor.Record | None:
+    """The report that says most about a storm: water or low ground before other damage, then the newest."""
+    s = max((s for s in reports if is_damage(s)), key=lambda s: (_wet(s.words or s.fact), s.day), default=None)
+    return advisor.Record(s.day, s.fact or s.words, words=sentence(s.words)) if s else None
+
+
+def _wet(text: str) -> bool:
+    return bool(_WATER.search(unicodedata.normalize("NFC", text)))
+
+
+def _rank(p: Plot) -> int:
+    """Plots that went under water or lie low, then those with other damage, then the rest."""
+    return 2 if p.risk is None else 0 if _wet(p.risk.words or p.risk.fact) else 1
+
+
 def mentioned(words: str) -> bool:
     return bool(_STORM.search(unicodedata.normalize("NFC", words)))
 
 
 async def prepare(memory: str, words: str, today: date, memory_ok: bool = True,
-                  plot_names: Sequence[str] = ()) -> advisor.Answer | None:
+                  plot_names: Sequence[str] = (), said: Sequence[Said] = ()) -> advisor.Answer | None:
     """The plan, or None when no storm is coming and the usual advice applies.
 
-    Raises GeminiOffline when no model could be reached. If Gemini only gives unusable replies, the plan is still
-    given, without plot names.
+    said is what the farmer told earlier about floods and low ground, in their own words. Raises GeminiOffline when no
+    model could be reached. If Gemini only gives unusable replies, the plan is still given, with the plots code knows.
     """
+    known = plot_names if memory_ok else ()
     said_now = f"- [{today.isoformat()}] {' '.join(words.split())}"
     notes = f"{memory}\n{said_now}" if memory_ok else said_now
     offline = True
@@ -92,14 +146,13 @@ async def prepare(memory: str, words: str, today: date, memory_ok: bool = True,
                 raise advisor.BadAnswer("unreadable storm reply")
             if raw["storm"] != "coming":
                 return None
-            found = plots(raw, notes, today, plot_names if memory_ok else ())
-            return plan(found, raw.get("steps"), today, memory_ok)
+            return plan(plots(raw, notes, today, known, said), raw.get("steps"), today, memory_ok)
         except (advisor.AdvisorError, advisor.BadAnswer) as e:
             offline = offline and isinstance(e, advisor.GeminiOffline)
             log.warning("%s storm plan failed: %s", model, e)
     if offline:
         raise advisor.GeminiOffline("no model could be reached")
-    return plan([], None, today, memory_ok)
+    return plan(plots({}, notes, today, known, said), None, today, memory_ok)
 
 
 def _prompt(memory: str, today: date, plot_names: Sequence[str]) -> str:
@@ -123,10 +176,12 @@ add no other number, no other advice, no chemical name and no forecast.
 {guardrails.memory_notes(memory)}"""
 
 
-def plots(raw: dict, notes: str, today: date, known: Sequence[str] = ()) -> list[Plot]:
-    """Plots that memory or the farmer's words really mention, with those that flooded or lie low first.
+def plots(raw: dict, notes: str, today: date, known: Sequence[str] = (), said: Sequence[Said] = ()) -> list[Plot]:
+    """Plots that memory or the farmer's words really mention. plan() puts them in order.
 
-    known are the plot names in the profile. Gemini sometimes leaves a plot out, so code adds those it missed.
+    known are the plot names in the profile. Gemini sometimes leaves a plot out, so code adds those it missed. It also
+    leaves a flood out or puts it on the wrong plot, so the farmer's own sentences decide, and Gemini only where they
+    name no plot.
     """
     found: list[Plot] = []
     for p in raw.get("plots") or []:
@@ -141,20 +196,28 @@ def plots(raw: dict, notes: str, today: date, known: Sequence[str] = ()) -> list
             harvest = advisor._day(p, "harvest_date")
         except advisor.BadAnswer:
             harvest = None
-        found.append(Plot(name, risk if risk and _AT_RISK.search(risk.fact) else None,
+        found.append(Plot(name, risk if risk and is_damage(Said(risk.day, risk.words, risk.fact)) else None,
                           harvest if harvest and harvest >= today else None))
     for name in known:
         marks = guard.landmarks(name)
         if marks and not any(marks & guard.landmarks(p.name) for p in found):
-            risk = next((r for _, line in advisor._MEMORY_LINE.findall(unicodedata.normalize("NFC", notes))
-                         if _AT_RISK.search(line) and guard.plots_in(line, marks)
-                         and (r := advisor.find_line(line, notes, today))), None)
-            found.append(Plot(name, risk))
-    return sorted(found, key=lambda p: p.risk is None)  # keeps Gemini's order otherwise
+            found.append(Plot(name))
+    told = [s for s in guard.with_notes(said, notes) if s.day <= today and is_damage(s)]
+    about = where(told, [p.name for p in found])
+    placed = {text for s, names in zip(told, about) if names for text in (s.fact, s.words) if text}
+    sure = []
+    for p in found:
+        if own := worst([s for s, names in zip(told, about) if p.name in names]):
+            p.risk = own
+            sure.append(p)
+        elif p.risk and p.risk.fact in placed:
+            p.risk = None  # the farmer said this about another plot
+    return sure + [p for p in found if p not in sure]
 
 
 def plan(found: list[Plot], wording: dict | None, today: date, memory_ok: bool = True) -> advisor.Answer:
-    """Pick the steps, put each on the right plot, and write the answer."""
+    """Pick the steps, put each on the right plot, and write the answer. The plot that flooded or lies low always leads."""
+    found = sorted(found, key=_rank)  # keeps the given order between equals
     near = [p for p in found if p.harvest and p.harvest <= today + timedelta(days=BOOK["near_harvest_days"])]
     all_far = bool(found) and not near and all(p.harvest for p in found)
     wording = wording if isinstance(wording, dict) else {}
@@ -187,10 +250,12 @@ def _worded(step: dict, said: str, where: list[Plot], known: list[Plot]) -> str:
     """Gemini's wording if it keeps the step's meaning and its plot, else the playbook's own."""
     said = unicodedata.normalize("NFC", said).strip()
     named = sorted((said.find(p.name), p.name) for p in known if p.name in said)
+    others = set().union(*(guard.landmarks(p.name) for p in known)) - set().union(*(guard.landmarks(p.name) for p in where[:1]))
     numbers = set(re.findall(r"[0-9০-৯]+", said)) <= set(re.findall(r"[0-9০-৯]+", " ".join([step["do_bn"], *step["must_say"]])))
     if (said and len(said) <= MAX_STEP and said.count("।") <= 1 and numbers
             and all(_bengali(p).search(said) for p in step["must_say"])
             and not _DO_SPRAY.search(said) and guardrails.is_bengali(said) and not guardrails.names_chemical(said)
-            and [name for _, name in named] == [p.name for p in where[:1]]):
+            and [name for _, name in named] == [p.name for p in where[:1]]
+            and not any(w.startswith(mark) for w in said.split() for mark in others)):  # another plot, by part of its name
         return said if said.endswith("।") else f"{said}।"
     return (f"আগে {where[0].name}: " if where else "") + step["do_bn"]

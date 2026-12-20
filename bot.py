@@ -636,7 +636,13 @@ async def _storm_plan(chat: Exchange, user: int, words: str, notes: str, memory_
     """The plan for a storm the farmer says is coming. It never includes a spray. None for everything else."""
     if not storm.mentioned(words):
         return None
-    return await chat.step(storm.prepare(notes, words, today, memory_ok, _plot_names(user)))
+    said = []
+    if memory_ok:
+        try:
+            said = await chat.step(asyncio.to_thread(memory.said_about, user, storm.TOPICS, storm.RELEVANT))
+        except GeniffyError:
+            pass  # what was recalled still shows most floods
+    return await chat.step(storm.prepare(notes, words, today, memory_ok, _plot_names(user), said))
 
 
 async def _judge_photo(chat: Exchange, user: int, jpeg: bytes, caption: str, notes: str, memory_ok: bool,

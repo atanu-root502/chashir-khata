@@ -8,6 +8,9 @@ import pytest
 import advisor
 import bot
 import storm
+import village
+from geniffy import GeniffyError
+from memory import Said
 from test_bot import USER, message, press, send, texts, world, fresh_locks, tap  # noqa: F401
 
 DAY = date(2026, 9, 20)
@@ -169,3 +172,90 @@ def test_the_farmers_storm_reports_are_saved_word_for_word(world, monkeypatch, r
     send(message(report))
     bot.advisor.advise.assert_awaited_once()
     assert world.calls[-1][:3] == ("remember", USER, report)
+
+
+# ---- Two plots, one that went under water: it always leads, whatever Gemini says ----
+
+AILA = Said(date(2026, 9, 10), WORDS, FLOOD)
+FIRST = f"👉 {RIVER}: {storm.STEPS['drain']['do_bn'].rstrip('।')} — আজ, ২০ সেপ্টেম্বর"
+ROAD_FIRST = WORDING | {"drain": "রাস্তার পাশের জমির নালা আগে পরিষ্কার করুন।"}
+
+
+def storm_turn(monkeypatch, raw, said=lambda *_: [AILA], notes=NOTES):
+    """A whole bot turn for a farmer with two plots, the road plot first in their profile. Returns voice 1 and the message."""
+    press("consent:yes")
+    monkeypatch.setattr(advisor, "_gemini", AsyncMock(return_value=raw))
+    monkeypatch.setattr(bot.memory, "recall", lambda *_: notes)
+    monkeypatch.setattr(bot.memory, "said_about", said)
+    monkeypatch.setattr(bot.memory, "farmer_words", lambda *_: None)
+    bot.state.set_today(USER, DAY)
+    bot.state.add_plots(USER, [{"name": n, "size": 1, "unit": "bigha", "crop": "ধান"} for n in (ROAD, RIVER)])
+    m = send(message(NEWS))
+    return bot.speech.speak.await_args.args[0], m
+
+
+@pytest.mark.parametrize("raw", [
+    RAW | {"steps": ROAD_FIRST},
+    RAW | {"plots": [ROAD_PLOT, RIVER_PLOT | {"risk_line": ""}], "steps": ROAD_FIRST},
+    RAW | {"plots": [ROAD_PLOT, RIVER_PLOT | {"risk_line": "Riverside land sank."}]},
+    RAW | {"plots": [ROAD_PLOT | {"risk_line": FLOOD}, RIVER_PLOT], "steps": ROAD_FIRST},
+    RAW | {"plots": [ROAD_PLOT | {"risk_line": FLOOD}, RIVER_PLOT | {"risk_line": ""}]},
+    RAW | {"plots": [ROAD_PLOT]}, RAW | {"plots": []}, {"storm": "maybe"},
+], ids=["wording", "no flood", "flood reworded", "flood on both", "flood on the wrong plot", "plot left out", "no plots", "unusable"])
+def test_the_flooded_plot_leads_voice_and_next_step_however_gemini_errs(world, monkeypatch, raw):  # noqa: F811
+    voice, m = storm_turn(monkeypatch, raw)
+    assert texts(m) == [FIRST]
+    assert RIVER in voice and "রাস্তা" not in voice and storm.STEPS["delay"]["say_bn"] in voice and len(voice) <= advisor.MAX_SPOKEN
+    more = tap(m)
+    assert RIVER in more.partition(ROAD)[0] and f"“{WORDS}”" in more  # the road plot is left out when there is no room
+
+
+def test_the_flooded_plot_leads_when_only_the_recalled_notes_can_be_read(world, monkeypatch):  # noqa: F811
+    def down(*_):
+        raise GeniffyError("down")
+    voice, m = storm_turn(monkeypatch, {"storm": "coming", "plots": [ROAD_PLOT]}, down, f'{NOTES}\n- The user: "[2026-09-10] {WORDS}"')
+    assert texts(m) == [FIRST] and RIVER in voice
+
+
+@pytest.mark.parametrize("words", ["নদীর ধারের জমিটা খুব নিচু", "বর্ষায় নদীর ধারের দুই বিঘা জমিতে জল জমে"])
+@pytest.mark.parametrize("road", ["রাস্তার পাশের জমিতে পোকায় ধান নষ্ট হয়েছে", "রাস্তার পাশের জমিতে কখনও জল জমে না"])
+def test_low_ground_comes_before_other_damage_and_before_a_flood_that_never_was(monkeypatch, words, road):
+    said = [Said(DAY, road, "Water stood on the roadside land or it was damaged."), Said(date(2026, 9, 10), words, "Low land.")]
+    answer = prepare(monkeypatch, RAW | {"plots": [ROAD_PLOT, RIVER_PLOT | {"risk_line": ""}]}, said=said)
+    assert answer.line(DAY).startswith(f"👉 {RIVER}:") and RIVER in answer.voice(DAY) and ROAD not in answer.voice(DAY)
+    assert answer.flooded.words == words
+
+
+def test_geminis_flood_line_must_not_deny_the_flood(monkeypatch):
+    dry = "The roadside land did not flood."
+    raw = RAW | {"plots": [ROAD_PLOT | {"risk_line": dry}, RIVER_PLOT]}
+    assert prepare(monkeypatch, raw, notes=f"{NOTES}\n- [2026-09-10] {dry}").line(DAY).startswith(f"👉 {RIVER}:")
+
+
+def test_another_plot_is_not_slipped_in_by_half_its_name(monkeypatch):
+    drain = "রাস্তার জমি আর নদীর ধারের জমির নালা পরিষ্কার করুন।"
+    assert "রাস্তার" not in prepare(monkeypatch, RAW | {"steps": {"drain": drain}}).voice(DAY)
+
+
+def test_a_villages_storm_alert_also_starts_with_the_flooded_plot():
+    plots = [storm.Plot(ROAD, storm.worst([Said(DAY, "রাস্তার পাশের জমিতে পোকায় ধান নষ্ট হয়েছে")])), storm.Plot(RIVER, storm.worst([AILA]))]
+    answer = village.storm_alert(village.View(1, "ক", plots), "গ্রাম", "ঝড় আসছে", DAY)
+    assert answer.line(DAY) == FIRST and RIVER in answer.voice(DAY) and ROAD not in answer.voice(DAY)
+
+
+def test_a_flood_the_farmer_placed_on_one_plot_is_taken_off_the_other():
+    raw = {"plots": [ROAD_PLOT | {"risk_line": FLOOD}, RIVER_PLOT]}
+    assert {p.name: p.risk and p.risk.words for p in storm.plots(raw, NOTES, DAY, (), [AILA])} == {RIVER: WORDS, ROAD: None}
+
+
+def test_the_farmers_own_sentence_beats_a_flood_only_gemini_placed():
+    other = "The land was submerged by cyclone Aila."  # the same flood as Geniffy worded it elsewhere
+    raw = {"plots": [ROAD_PLOT | {"risk_line": other}, RIVER_PLOT]}
+    answer = storm.plan(storm.plots(raw, f"{NOTES}\n- [2026-09-10] {other}", DAY, (), [AILA]), None, DAY)
+    assert answer.line(DAY) == FIRST
+
+
+def test_an_old_flood_still_counts_after_newer_damage_of_another_kind():
+    pests = [Said(DAY, f"{plot}তে পোকায় ধান নষ্ট হয়েছে") for plot in (ROAD, RIVER)]
+    answer = storm.plan(storm.plots({"plots": [ROAD_PLOT, RIVER_PLOT]}, NOTES, DAY, (), [*pests, AILA]), None, DAY)
+    assert answer.line(DAY) == FIRST and answer.flooded.words == WORDS

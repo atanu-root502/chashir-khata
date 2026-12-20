@@ -18,11 +18,13 @@ def test_the_riverside_plot_is_named_first(farmer):
         memory.space_for(farmer).sources.wait(source.id)
     day = date(2026, 9, 20)
     notes = memory.recall(farmer, f"{storm.CUE}\n{NEWS}")
-    answer = asyncio.run(storm.prepare(notes, NEWS, day, plot_names=("রাস্তার পাশের জমি", "নদীর ধারের জমি")))
+    said = memory.said_about(farmer, storm.TOPICS, storm.RELEVANT)
+    assert any("নদীর ধার" in s.words for s in said), said  # the bot's own search finds the flood
+    answer = asyncio.run(storm.prepare(notes, NEWS, day, plot_names=("রাস্তার পাশের জমি", "নদীর ধারের জমি"), said=said))
     assert answer and answer.flooded, notes
     answer.flooded.words = answer.flooded.words or memory.farmer_words(farmer, answer.flooded.fact)
     voice, text = answer.voice(day), answer.text(day)
     print(f"\nflood line: {answer.flooded.fact}\nvoice ({len(voice)}): {voice}\ntext:\n{text}")
-    assert "নদীর ধার" in voice and "রাস্তা" not in voice
+    assert "নদীর ধার" in voice and "রাস্তা" not in voice and "নদীর ধার" in answer.line(day)
     assert text.index("নদীর ধার") < text.index("রাস্তা") and "আইলায়" in text and "৪৮" in voice
     assert asyncio.run(storm.prepare(notes, "গত মাসে ঝড়ে নদীর ধারের জমিতে জল ঢুকেছিল", day)) is None

@@ -24,8 +24,6 @@ STORM_HOLD_DAYS = 2  # no spray this long after a storm alert; the playbook's 48
 
 _CROP = "|".join(sorted(CROPS, key=len, reverse=True))
 _GONE = re.compile(rf"({_CROP})\S*\s+(?:আর\s+)?(?:কেটে|কাটা|তুলে|নেই|উঠে|ছিল)")
-_SIZE = re.compile(r"[\u0980-\u09ff\d.]+\s+(?:বিঘা|কাঠা|একর|শতক)(?:র)?\s+")
-_NOT = re.compile(unicodedata.normalize("NFC", r"(?:নি|না|নাই|নেই)(?![\u0980-\u09ff])"))
 
 
 @dataclass
@@ -55,41 +53,23 @@ def look(farmer: dict, said: Sequence[Said], notes: str, today: date) -> View:
     view = View(farmer["telegram_id"], farmer["name"] or "নাম জানাননি", due=due, due_kind=KINDS.get(farmer["next_kind"], ""))
     told = [s for s in guard.with_notes(said, notes) if s.day <= today]
     names = [p["name"] for p in farmer["plots"]]
-    marks = {n: guard.landmarks(n) for n in names}
-    known = set().union(*marks.values())
-    by_message: dict[str, set[str]] = {}
-
-    def plots_in(words: str) -> set[str]:  # a size may stand between the plot's name and the word for field
-        return guard.plots_in(_SIZE.sub("", words), known)
-
-    for s in told:
-        by_message.setdefault(s.source, set()).update(plots_in(s.words))
-
-    def about(s: Said, name: str) -> bool:
-        here = plots_in(s.words)
-        if not here and s.source:  # Geniffy cut the message into pieces, and the plot is in another one
-            rest = by_message[s.source]
-            here = rest if sum(bool(m & rest) for m in marks.values()) == 1 else set()
-        return bool(marks[name] & here) or (len(names) == 1 and not here)
-
+    known = set().union(*(guard.landmarks(n) for n in names))
+    about = storm.where(told, names)
     for name in names:
-        mine = [s for s in told if about(s, name)]
+        mine = [s for s, plots in zip(told, about) if name in plots or (len(names) == 1 and not plots)]
         if not mine:
             continue  # the space says nothing about it
-        risks = [s for s in mine if _is_damage(s)]
         crops = next((c for s in sorted(mine, key=lambda s: s.day, reverse=True) if (c := _crops(s.words))), "")
         harvests = [d for s in mine if (d := guard.harvest_day(s.words, s.day)) and d >= today]
-        risk = max(risks, key=lambda s: s.day, default=None)
-        view.plots.append(storm.Plot(name, advisor.Record(risk.day, risk.fact, words=_sentence(risk.words)) if risk else None,
-                                     min(harvests, default=None)))
+        view.plots.append(storm.Plot(name, storm.worst(mine), min(harvests, default=None)))
         view.crops[name] = crops
     view.plots.sort(key=lambda p: p.risk is None)
     view.spray = max((s for s in guard.sprays_told(told, known, notes) if s.day <= today),
                      key=lambda s: (s.day, bool(s.product), bool(s.plots)), default=None)
     seen = set()
-    for s in sorted((s for s in told if _is_damage(s) and s.words), key=lambda s: s.day, reverse=True):
-        if not any(_sentence(s.words) in other or other in _sentence(s.words) for other in seen):
-            seen.add(_sentence(s.words))
+    for s in sorted((s for s in told if storm.is_damage(s) and s.words), key=lambda s: s.day, reverse=True):
+        if not any(storm.sentence(s.words) in other or other in storm.sentence(s.words) for other in seen):
+            seen.add(storm.sentence(s.words))
             view.damage.append(s)
     view.damage = view.damage[:MAX_DAMAGE]
     return view
@@ -97,18 +77,6 @@ def look(farmer: dict, said: Sequence[Said], notes: str, today: date) -> View:
 
 def unread(farmer: dict) -> View:
     return View(farmer["telegram_id"], farmer["name"] or "নাম জানাননি", read=False)
-
-
-def _sentence(words: str) -> str:
-    """The part of a message that tells of the damage, so that nothing else in it is shown."""
-    parts = [p.strip() for p in re.split(r"(?<=[।?!\n])", words) if p.strip()]
-    return " ".join(p for p in parts if storm.at_risk(p)) or words
-
-
-def _is_damage(s: Said) -> bool:
-    if not s.words:
-        return bool(storm.at_risk(s.fact)) and not re.search(r"\b(?:not|never|no)\b", s.fact, re.I)
-    return any(storm.at_risk(c) and not _NOT.search(c) for c in guard.clauses(s.words))
 
 
 def _crops(words: str) -> str:
@@ -139,7 +107,7 @@ def _block(v: View, today: date) -> str:
         lines.append(f"💊 শেষ স্প্রে: {day(v.spray.day)}, {v.spray.product['product_bn'] if v.spray.product else 'ওষুধের নাম জানা নেই'}")
     else:
         lines.append("💊 শেষ স্প্রে: খাতায় নেই")
-    lines += [f"⚠️ {day(s.day)} বলেছেন: “{_sentence(s.words)}”" for s in v.damage]
+    lines += [f"⚠️ {day(s.day)} বলেছেন: “{storm.sentence(s.words)}”" for s in v.damage]
     if v.due:
         late = f"⏰ বাকি পড়ে আছে, {day(v.due)} করার কথা ছিল" if v.overdue(today) else day(v.due)
         lines.append(f"👉 পরের কাজ: {late}: {v.due_kind}")

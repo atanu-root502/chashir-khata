@@ -112,7 +112,7 @@ The photo is never stored. Geniffy gets only "farmer sent a photo of (plot)" and
 
 A storm or heavy rain in the farmer's words takes a different path ([storm.py](storm.py)). The briefing is asked for past
 floods and all plots. Gemini points at the memory lines and may reword the steps; code checks both, adds any plot Gemini
-left out, puts the plots that flooded or lie low first, and picks the steps from [storm_playbook.json](storm_playbook.json). No spray is ever advised in
+left out, puts the plot that the farmer's own sentences say flooded or lies low first, and picks the steps from [storm_playbook.json](storm_playbook.json). No spray is ever advised in
 that answer. The farmer's own storm reports are saved like everything else they say.
 
 ## Villages and tenant isolation
