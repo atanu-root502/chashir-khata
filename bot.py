@@ -140,7 +140,8 @@ class Offline(Exception):
 class Exchange:
     """Answering one message on a bad network: show it is being worked on, ask for patience once, try calls twice.
 
-    Used with "async with", it also keeps the "recording" status showing until done().
+    The request for patience is deleted once the reply is out. Used with "async with", which is for handlers that may send
+    several messages, that happens at the end, and the "recording" status shows until done(). Without it, say() is the reply.
     """
 
     def __init__(self, message, action: ChatAction = ChatAction.RECORD_VOICE, can_be_late: bool = True,
@@ -148,16 +149,18 @@ class Exchange:
         self.asked = asked  # False for an alert: they are not waiting, so network trouble is not their concern
         self.message, self.can_be_late, self.lite = message, can_be_late, lite  # lite: text only, no voice note
         self.action = ChatAction.TYPING if lite else action
-        self.told = False
+        self.told = self.entered = False
+        self.notice: asyncio.Task | None = None  # sends the wait message and returns it, so it can be deleted
         self.tasks: list[asyncio.Task] = []  # background messages, stopped once the answer is out
 
     async def __aenter__(self) -> "Exchange":
+        self.entered = True
         advisor.on_wait.set(self.please_wait)
         self.tasks.append(asyncio.create_task(self._show_action()))
         return self
 
     async def __aexit__(self, *_) -> None:
-        self.done()
+        await self.clear_wait()
 
     def done(self) -> None:
         for task in self.tasks:
@@ -176,10 +179,25 @@ class Exchange:
         if self.told or not self.asked:
             return
         self.told = True
+        self.notice = asyncio.create_task(self._send_wait())
+        await asyncio.shield(self.notice)  # done() may stop this call, but the message's id is still needed
+
+    async def _send_wait(self):
         try:
-            await self.message.reply_text(guardrails.outgoing(PLEASE_WAIT))
+            return await self.message.reply_text(guardrails.outgoing(PLEASE_WAIT))
         except TelegramError as e:  # never lose the answer over this
             log.warning("could not send the wait message: %s", type(e).__name__)
+
+    async def clear_wait(self) -> None:
+        """Delete the wait message, if there is one. Call it once the reply is out. It never fails."""
+        self.done()
+        notice, self.notice = self.notice, None
+        sent = await notice if notice else None
+        if sent:
+            try:
+                await sent.delete()  # bot.delete_message with this message's chat and id
+            except TelegramError as e:  # too old, already gone or no network: it can stay
+                log.warning("could not delete the wait message: %s", type(e).__name__)
 
     async def step(self, work: Awaitable):
         """Wait for one step. If it is slow, ask for patience and let it carry on: it has its own time limit."""
@@ -218,6 +236,9 @@ class Exchange:
         except Offline:
             await self.network_problem()
             return False
+        finally:
+            if not self.entered:
+                await self.clear_wait()
 
     async def speak(self, text: str, **limits) -> bytes | None:
         """Text to speech, or None when it did not work."""
@@ -295,6 +316,8 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         await chat.twice(show)
     except Offline:
         await chat.network_problem()
+    finally:
+        await chat.clear_wait()
 
 
 async def tell_more(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -702,8 +725,7 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
         else:
             await chat.network_problem()
     finally:
-        chat.done()
-        await _save(chat, user, words, answer, today)
+        await asyncio.gather(chat.clear_wait(), _save(chat, user, words, answer, today))  # a slow delete can't hold up saving
 
 
 async def _guarded(chat: Exchange, user: int, words: str, notes: str, answer: advisor.Answer,
