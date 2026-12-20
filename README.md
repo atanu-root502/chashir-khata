@@ -11,6 +11,17 @@ Studio1 Buildathon 2026, PS-04 Climate-Resilient Farm Advisory, Path 1. Memory b
 **What memory changes:** ten days after a spray, the farmer only says "no new spots". The bot already knows the plot,
 the crop and the spray, judges the result, and gives the next step.
 
+## What makes Chashir Khata different
+
+- **It remembers this farmer's field.** Plots, crops, sprays and damage stay in the farmer's own Geniffy space, so ten days
+  later "the spots are fewer now" is enough to continue.
+- **It starts storm advice with the plot that flooded last time.** It recalls past floods and gives a plan plot by plot, not
+  one message for the whole district.
+- **It knows when to say no.** Before any spray it checks what was last sprayed on that plot, and when. Too soon, or too
+  close to harvest, and the farmer hears the date and gets no dose.
+- **The model never decides a dose, or when it is safe to spray again.** Doses, waiting days and storm steps come from local files, code does the
+  arithmetic, and Gemini's own words are refused if they name a chemical or an amount.
+
 ## What it does
 
 - Listens to Bengali voice notes (up to 30 seconds) or typed Bengali, and answers with a voice note of about
@@ -18,6 +29,7 @@ the crop and the spray, judges the result, and gives the next step.
 - Looks at a leaf photo, with or without a caption, for brown spot, blast and sheath blight in paddy.
 - Remembers plots, crops, sprays and damage, and picks up where the farmer left off.
 - Gives the spray dose per acre and for the farmer's own plot, in bigha, katha or acres.
+- Refuses a second spray before its interval is over, and any spray too close to harvest.
 - Ends every answer with one next step and its date.
 - When the farmer mentions a storm or heavy rain, recalls which plots flooded before and gives a plan that starts there.
 - Asks the farmer's name once, calls them by it, and changes it when they say it was wrong.
@@ -40,11 +52,17 @@ A photo is shrunk to a small JPEG without its location data and shown to Gemini 
 | Same disease, but not both sure | says what it might be and asks the farmer to confirm first |
 | Unsure, different diseases, or not paddy | no spray advice; asks for a closer daylight photo or a description |
 
+Before a spray goes out, or when the farmer asks whether to spray, [guard.py](guard.py) has the last word. It reads the
+farmer's own sentences about sprays and harvest from Geniffy, works out the dates in code ("yesterday", "three days ago",
+"12 September"), and compares them with [agronomy.json](agronomy.json). Too soon gives "you sprayed (medicine) on (date), do
+not spray again before (next date)" in the voice note and the text, without a dose. Gemini's dates can only add a refusal. If
+it is unclear which plot was sprayed, the spray counts for every plot; if memory cannot be read, no spray is advised.
+
 The photo is never stored. Geniffy gets only "farmer sent a photo of (plot)" and the farmer's caption, not the diagnosis.
 
 A storm or heavy rain in the farmer's words takes a different path ([storm.py](storm.py)). The briefing is asked for past
-floods and all plots. Gemini points at the memory lines and may reword the steps; code checks both, puts the plots that
-flooded or lie low first, and picks the steps from [storm_playbook.json](storm_playbook.json). No spray is ever advised in
+floods and all plots. Gemini points at the memory lines and may reword the steps; code checks both, adds any plot Gemini
+left out, puts the plots that flooded or lie low first, and picks the steps from [storm_playbook.json](storm_playbook.json). No spray is ever advised in
 that answer. The farmer's own storm reports are saved like everything else they say.
 
 ## Where Geniffy is used
@@ -58,6 +76,7 @@ All Geniffy code is in [memory.py](memory.py). Each farmer has their own space, 
 | `remember` | `memories.add(messages=..., said_at=...)` | after every answer, the farmer's words only |
 | `correct` | `search()` then `memories.correct()` | the farmer's crop, plot or season changed; the new words are also saved with their date |
 | `correct_name` | `search()`, `memories.get()`, then `memories.correct()` | the farmer says their name is different |
+| `said_about` | `search()`, then `memories.get()` for the farmer's own sentence | before any spray advice, in [guard.py](guard.py) |
 | `context` | `context()` | `/memory` |
 | `forget` | `forget_space()` | `/forget`, after a confirmation |
 
@@ -94,6 +113,10 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 - Nothing is processed or stored before the farmer agrees. Use synthetic farmers only.
 - Gemini cannot write a dose. It picks an entry in [agronomy.json](agronomy.json) and code adds the product, dose and
   safety. Answers that name a chemical or an amount are refused, and so is a spray too soon after the last one or too close to harvest.
+- For two medicines the interval is 10 days. For the brown spot medicine **no source gives an interval**, so the bot
+  gives no next date and sends the farmer to the agriculture office for 60 days after a spray. That 60 is this project's own rule.
+- The guard reads Bengali sentences with patterns, so an unusual wording can be missed. Geniffy's own reading of the sentence
+  is the second check, and Gemini's the third.
 - When the farmer asks what they sprayed, Gemini only points at the line in memory. Code checks that the line is there and
   shows the medicine and the farmer's own words.
 - Each entry links its source. **An agronomist has not reviewed them yet, so this is a demo and not field advice.**
@@ -121,3 +144,4 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 [tests/test_memory.py](tests/test_memory.py) is the brief's test: write, wait, find it in the briefing, erase.
 [tests/test_journey.py](tests/test_journey.py) runs the ten-day story.
 [tests/test_storm_live.py](tests/test_storm_live.py) checks that the plot that flooded before is named first.
+[tests/test_guard_live.py](tests/test_guard_live.py) checks a spray that is too soon, another plot, and a near harvest.

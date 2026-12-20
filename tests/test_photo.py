@@ -48,6 +48,7 @@ def world(monkeypatch, tmp_path):
         return w.look | (w.second_look if second else {}) if is_photo else w.advice
     monkeypatch.setattr(advisor, "_gemini", gemini)
     monkeypatch.setattr(bot.memory, "recall", lambda u, cue: "MEMORY NOTES")
+    monkeypatch.setattr(bot.memory, "said_about", lambda *_: [])
     monkeypatch.setattr(bot.memory, "remember", lambda u, words, day: w.saved.append((words, day)))
     monkeypatch.setattr(bot.speech, "speak", AsyncMock(return_value=b"OggS"))
     state.set_today(USER, DAY)

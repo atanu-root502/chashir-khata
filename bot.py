@@ -14,6 +14,7 @@ from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 import advisor
+import guard
 import memory
 import photo
 import speech
@@ -264,7 +265,7 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             answer = None
             if hinted:
                 to_confirm[user] = hinted  # they will send the same reply again
-        await _finish(chat, user, words, answer, today)
+        await _finish(chat, user, words, answer, today, notes)
 
 
 async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -288,7 +289,7 @@ async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             answer = None
         if answer and not caption:
             answer.changed, answer.plots_heard = "none", []  # a photo alone never changes what the farmer said
-        await _finish(chat, user, photo.record(caption), answer, today)
+        await _finish(chat, user, photo.record(caption), answer, today, notes)
 
 
 def _cue(words: str) -> str:
@@ -374,10 +375,12 @@ async def _recall(chat: Exchange, user: int, cue: str) -> tuple[str, bool]:
         return "Memory is unavailable.", False
 
 
-async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer | None, today: date) -> None:
+async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer | None, today: date,
+                  notes: str = "") -> None:
     """Send the answer, or say the network failed if there is none. Either way, keep the farmer's words."""
     try:
         if answer:
+            answer = await _guarded(chat, user, words, notes, answer, today)
             for record in (answer.sprayed, answer.flooded):
                 await _add_farmer_words(chat, user, record)
             await _speak_and_write(chat, _named(user, answer.voice(today)), _named(user, answer.text(today)))
@@ -386,6 +389,20 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
     finally:
         chat.done()
         await _save(chat, user, words, answer, today)
+
+
+async def _guarded(chat: Exchange, user: int, words: str, notes: str, answer: advisor.Answer,
+                   today: date) -> advisor.Answer:
+    """Every answer passes here. A spray goes out only after the farmer's own records show that the time is right."""
+    spray = answer.treatment or answer.held
+    if answer.plan or not (spray or guard.asks_to_spray(words)):
+        return answer
+    try:
+        said = await chat.step(asyncio.to_thread(memory.said_about, user, guard.TOPICS, guard.RELEVANT))
+    except GeniffyError:
+        return guard.no_dose(answer, today) if spray else answer
+    names = [*_plot_names(user), *(plot["name"] for plot in answer.plots_heard)]
+    return guard.check(answer, words, notes, said, names, today)
 
 
 async def _add_farmer_words(chat: Exchange, user: int, record: advisor.Record | None) -> None:

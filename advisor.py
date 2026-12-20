@@ -10,7 +10,7 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -81,6 +81,11 @@ class BadAnswer(ValueError):
     """Gemini answered, but the answer broke a rule."""
 
 
+class BadTiming(BadAnswer):
+    """The spray is too soon after the last one, or too close to harvest. answer is the same one without the spray."""
+    answer: "Answer"
+
+
 @dataclass
 class Record:
     """Something the farmer reported earlier, such as a spray or a flood, read from memory by code."""
@@ -104,6 +109,9 @@ class Answer:
     from_photo: bool = False
     sprayed: Record | None = None  # when the farmer asks about a past spray
     flooded: Record | None = None  # the flood or damage a storm plan is based on
+    held: dict | None = None  # a treatment the timing rules stopped
+    last_spray: date | None = None  # as Gemini read it; guard.py works out its own
+    harvest: date | None = None
     plan: list[str] = field(default_factory=list)  # a storm plan's steps, for the text
 
     def voice(self, today: date) -> str:
@@ -167,6 +175,7 @@ def _fits(said: str, treatment: dict) -> bool:
 
 
 FALLBACK_ADVICE = "এই মুহূর্তে ভালো করে পরামর্শ দিতে পারছি না। নিশ্চিত না হয়ে কোনো ওষুধ দেবেন না।"
+HELD_ADVICE = "এখন ওষুধ দেবেন না: আগের স্প্রে বা ধান কাটার দিন খুব কাছে।"
 FALLBACK_STEP = "ক্ষেতটা দেখে কৃষি দপ্তরের কর্মীর সঙ্গে কথা বলুন"
 
 
@@ -179,8 +188,12 @@ _DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
 _MONTHS = "জানুয়ারি ফেব্রুয়ারি মার্চ এপ্রিল মে জুন জুলাই আগস্ট সেপ্টেম্বর অক্টোবর নভেম্বর ডিসেম্বর".split()
 
 
+def bengali_date(day: date) -> str:
+    return f"{day.day} {_MONTHS[day.month - 1]}".translate(_DIGITS)
+
+
 def bengali_day(day: date, today: date) -> str:
-    name = f"{day.day} {_MONTHS[day.month - 1]}".translate(_DIGITS)
+    name = bengali_date(day)
     near = {0: "আজ", 1: "আগামীকাল"}.get((day - today).days)
     return f"{near}, {name}" if near else name
 
@@ -239,7 +252,9 @@ treatment_id to a matching option below; the app adds its product, dose and safe
 - If a past spray did not work, do not simply repeat it: use "none" and send the farmer to the local agriculture office.
 {options}
 
-last_spray_date: the most recent spray the farmer says was actually done, from memory or their words. Else empty.
+last_spray_date: the most recent spray the farmer says was actually done on the plot being treated, from memory or their
+words. Else empty. Fill it in, and harvest_date too, but do not hold back a treatment_id because of them and do not say
+when to spray again: the app checks the dates and refuses a spray that is too soon or too near harvest.
 plot_acre, plot_bigha, plot_katha: the size of the plot being treated, exactly as the farmer gave it, from memory or
 their words. 2 bigha 5 katha is plot_bigha 2 and plot_katha 5. Never convert or guess; use 0 if it is not known or if it
 is unclear which plot is meant. If they are only now giving the size for disease signs they already reported and have
@@ -351,11 +366,24 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
     if treatment:
         if not memory_ok:
             raise BadAnswer("memory is unavailable, so treatment_id must be none")
-        _check_timing(treatment, _day(raw, "last_spray_date"), _day(raw, "harvest_date"), today)
-
+    last_spray = harvest = None
+    try:
+        last_spray, harvest = _day(raw, "last_spray_date"), _day(raw, "harvest_date")
+    except BadAnswer:
+        if treatment:  # without a spray, an odd date does no harm
+            raise
     changed = raw.get("changed") if raw.get("changed") in ("crop", "plot", "season") else "none"
-    return Answer(advice, step, when, treatment, changed, str(raw.get("old_fact") or "").strip(), _plot(raw),
-                  _plots_heard(raw), speak, sprayed=_spray_record(str(raw.get("spray_fact") or ""), memory, today))
+    answer = Answer(advice, step, when, treatment, changed, str(raw.get("old_fact") or "").strip(), _plot(raw),
+                    _plots_heard(raw), speak, sprayed=_spray_record(str(raw.get("spray_fact") or ""), memory, today),
+                    last_spray=last_spray, harvest=harvest)
+    if treatment:
+        try:
+            _check_timing(treatment, last_spray, harvest, today)
+        except BadTiming as e:
+            e.answer = replace(answer, treatment=None, held=treatment, advice=HELD_ADVICE, speak=HELD_ADVICE,
+                               next_step=FALLBACK_STEP, when=today + timedelta(days=1))
+            raise
+    return answer
 
 
 _MEMORY_LINE = re.compile(r'^- (?:The user: ")?\[(\d{4}-\d\d-\d\d)\] (.+?)"?$', re.M)
@@ -426,14 +454,14 @@ def _day(raw: dict, key: str) -> date | None:
 
 def _check_timing(treatment: dict, last_spray: date | None, harvest: date | None, today: date) -> None:
     if harvest and (harvest - today).days < treatment["pre_harvest_days"]:
-        raise BadAnswer("too close to harvest, so treatment_id must be none")
+        raise BadTiming("too close to harvest, so treatment_id must be none")
     if not last_spray:
         return
     days, gap = (today - last_spray).days, treatment["interval_days"]
     if gap is None and 0 <= days <= MAX_DAYS_AHEAD:
-        raise BadAnswer("no source gives a repeat interval, so treatment_id must be none")
+        raise BadTiming("no source gives a repeat interval, so treatment_id must be none")
     if gap is not None and 0 <= days < gap:
-        raise BadAnswer(f"sprayed {days} days ago, sooner than {gap} days, so treatment_id must be none")
+        raise BadTiming(f"sprayed {days} days ago, sooner than {gap} days, so treatment_id must be none")
 
 
 async def advise(memory: str, words: str, today: date, memory_ok: bool = True, note: str = "",
@@ -454,6 +482,9 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
         try:
             return check(await _gemini(model, thinking, seconds, system, user, SCHEMA), today, memory_ok, only,
                          memory)
+        except BadTiming as e:
+            log.info("%s chose a spray at a bad time: %s", model, e)
+            return e.answer
         except BadAnswer as e:
             problem, offline = str(e), False
             log.warning("%s answer refused: %s", model, problem)

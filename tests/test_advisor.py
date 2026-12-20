@@ -1,6 +1,7 @@
 """Offline: the rules every answer must pass, whatever Gemini writes."""
 import asyncio
 from datetime import date
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -39,6 +40,21 @@ def test_no_spray_when_memory_is_down():
 def test_no_spray_too_soon_or_too_near_harvest(treatment, timing):
     with pytest.raises(advisor.BadAnswer):
         advisor.check(GOOD | {"treatment_id": treatment} | timing, TODAY)
+
+
+@pytest.mark.parametrize("timing", [{"last_spray_date": "2026-12-10"}, {"harvest_date": "2026-12-25"}])
+def test_a_spray_at_a_bad_time_is_held_back_without_asking_gemini_again(monkeypatch, timing):
+    ask = AsyncMock(return_value=GOOD | {"treatment_id": "blast", "advice": "আজই স্প্রে করুন।"} | timing)
+    monkeypatch.setattr(advisor, "_gemini", ask)
+    answer = asyncio.run(advisor.advise("", "দাগ", TODAY))
+    assert answer.treatment is None and answer.held["id"] == "blast" and ask.await_count == 1
+    assert answer.advice == advisor.HELD_ADVICE and "💊" not in answer.text(TODAY) and "স্প্রে করুন" not in answer.text(TODAY)
+
+
+def test_an_odd_date_matters_only_for_a_spray():
+    assert advisor.check(GOOD | {"harvest_date": "October"}, TODAY).harvest is None
+    with pytest.raises(advisor.BadAnswer):
+        advisor.check(GOOD | {"harvest_date": "October", "treatment_id": ANY}, TODAY)
 
 
 @pytest.mark.parametrize("key, gap", [("brown_spot", "আগে কৃষি দপ্তরের কর্মীকে জিজ্ঞেস করুন"),

@@ -98,6 +98,16 @@ def test_a_plot_that_is_not_in_memory_is_dropped(monkeypatch, change):
     assert answer.voice(DAY).startswith(f"আগে {ROAD}") and answer.flooded is None
 
 
+def test_plots_gemini_left_out_are_added_and_a_flooded_one_still_goes_first(monkeypatch):
+    answer = prepare(monkeypatch, RAW | {"plots": [RIVER_PLOT]}, plot_names=(ROAD, RIVER, "দুই বিঘা জমি"))
+    assert f"তারপর একই কাজ: {ROAD}।" in answer.text(DAY)  # once, and nothing for a name that says nothing
+    notes = f'{NOTES}\n- The user: "[2026-09-10] {WORDS}"'
+    answer = prepare(monkeypatch, RAW | {"plots": [ROAD_PLOT]}, notes=notes, plot_names=(ROAD, RIVER))
+    assert answer.voice(DAY).startswith(f"আগে {RIVER}" if WORDING["drain"] not in answer.voice(DAY) else RIVER)
+    assert answer.flooded.words == WORDS
+    assert ROAD not in prepare(monkeypatch, RAW, memory_ok=False, plot_names=(ROAD, RIVER)).text(DAY)
+
+
 @pytest.mark.parametrize("risk", ["The user has 2 bigha of land on the riverbank.", "The riverbank sank in 2019.", ""])
 def test_a_flood_must_be_in_memory(monkeypatch, risk):
     answer = prepare(monkeypatch, RAW | {"plots": [ROAD_PLOT, RIVER_PLOT | {"risk_line": risk}]})

@@ -26,6 +26,7 @@ def world(monkeypatch, tmp_path):
     calls = []
     answer = advisor.Answer("ক্ষেত দেখুন।", "আবার দেখুন", DAY)
     monkeypatch.setattr(bot.memory, "recall", lambda u, cue: calls.append(("recall", u, cue)) or "notes")
+    monkeypatch.setattr(bot.memory, "said_about", lambda *_: [])
     monkeypatch.setattr(bot.memory, "remember", lambda u, w, d: calls.append(("remember", u, w, d)))
     monkeypatch.setattr(bot.memory, "correct", lambda u, *a: calls.append(("correct", u, *a)) or True)
     monkeypatch.setattr(bot.memory, "forget", lambda u: calls.append(("forget", u)))

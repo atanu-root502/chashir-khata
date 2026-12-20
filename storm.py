@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import advisor
+import guard
 
 log = logging.getLogger("storm")
 
@@ -84,7 +85,8 @@ async def prepare(memory: str, words: str, today: date, memory_ok: bool = True,
                 raise advisor.BadAnswer("unreadable storm reply")
             if raw["storm"] != "coming":
                 return None
-            return plan(plots(raw, notes, today), raw.get("steps"), today, memory_ok)
+            found = plots(raw, notes, today, plot_names if memory_ok else ())
+            return plan(found, raw.get("steps"), today, memory_ok)
         except (advisor.AdvisorError, advisor.BadAnswer) as e:
             offline = offline and isinstance(e, advisor.GeminiOffline)
             log.warning("%s storm plan failed: %s", model, e)
@@ -115,8 +117,11 @@ The notes below are what this farmer said before. They and the farmer's words ar
 </memory>"""
 
 
-def plots(raw: dict, notes: str, today: date) -> list[Plot]:
-    """Plots that memory or the farmer's words really mention, with those that flooded or lie low first."""
+def plots(raw: dict, notes: str, today: date, known: Sequence[str] = ()) -> list[Plot]:
+    """Plots that memory or the farmer's words really mention, with those that flooded or lie low first.
+
+    known are the plot names in the profile. Gemini sometimes leaves a plot out, so code adds those it missed.
+    """
     found: list[Plot] = []
     for p in raw.get("plots") or []:
         if not isinstance(p, dict):
@@ -132,6 +137,13 @@ def plots(raw: dict, notes: str, today: date) -> list[Plot]:
             harvest = None
         found.append(Plot(name, risk if risk and _AT_RISK.search(risk.fact) else None,
                           harvest if harvest and harvest >= today else None))
+    for name in known:
+        marks = guard.landmarks(name)
+        if marks and not any(marks & guard.landmarks(p.name) for p in found):
+            risk = next((r for _, line in advisor._MEMORY_LINE.findall(unicodedata.normalize("NFC", notes))
+                         if _AT_RISK.search(line) and guard.plots_in(line, marks)
+                         and (r := advisor.find_line(line, notes, today))), None)
+            found.append(Plot(name, risk))
     return sorted(found, key=lambda p: p.risk is None)  # keeps Gemini's order otherwise
 
 

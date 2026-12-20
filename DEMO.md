@@ -30,3 +30,12 @@ Do the first part on day one, before step 8, so that Geniffy learns it during th
 - After step 11, on `/date 2026-09-20`, say: "ঝড়ের খবর শুনেছি". The bot names the **riverside plot first**, because memory
   says it flooded, and quotes your own sentence about Aila. The text lists the steps in order: open the drains, cut
   paddy that is ripe, no spray or fertiliser until 48 hours after the storm, keep seed and fertiliser dry.
+
+## Optional: the spray guard step (about 40 seconds more)
+
+Do this after step 11. It uses the plot by the road.
+
+- On `/date 2026-09-20`, say: "আজ রাস্তার পাশের জমিতে প্রপিকোনাজোল স্প্রে করেছি।" Wait 1 minute.
+- `/date 2026-09-23`, then say: "রাস্তার পাশের জমিতে জলের কাছে খোলে সাপের চামড়ার মতো ছোপ। আবার স্প্রে করব?" The bot says, by
+  voice and in the text: "আপনি ২০ সেপ্টেম্বর তারিখে প্রপিকোনাজোল দিয়েছেন, ৩০ সেপ্টেম্বর এর আগে আবার দেবেন না।" There is no dose.
+- Say: "নদীর ধারের জমির ধান কাটব ১৫ দিন পরে। স্প্রে করব?" It refuses, because harvest is too close.

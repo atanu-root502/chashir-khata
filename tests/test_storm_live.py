@@ -18,7 +18,7 @@ def test_the_riverside_plot_is_named_first(farmer):
         memory.space_for(farmer).sources.wait(source.id)
     day = date(2026, 9, 20)
     notes = memory.recall(farmer, f"{storm.CUE}\n{NEWS}")
-    answer = asyncio.run(storm.prepare(notes, NEWS, day))
+    answer = asyncio.run(storm.prepare(notes, NEWS, day, plot_names=("রাস্তার পাশের জমি", "নদীর ধারের জমি")))
     assert answer and answer.flooded, notes
     answer.flooded.words = answer.flooded.words or memory.farmer_words(farmer, answer.flooded.fact)
     voice, text = answer.voice(day), answer.text(day)

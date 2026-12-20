@@ -1,7 +1,9 @@
 """The only file that talks to Geniffy. One space per farmer: user_<telegram_user_id>."""
 import logging
 import re
+from collections.abc import Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -89,6 +91,32 @@ def farmer_words(user_id, fact: str) -> str | None:
     with _logged("get"):
         quote = space_for(user_id).memories.get(best.id).memory.quote or ""
     return re.sub(r"^\[[\d-]+\]\s*", "", quote).strip() or None
+
+
+@dataclass
+class Said:
+    """One thing the farmer told the bot."""
+    day: date  # when they said it, by the demo clock
+    words: str  # their own sentence
+    fact: str = ""  # how Geniffy wrote it down, in English
+    about: date | None = None  # the day it is about, when Geniffy knows the exact one
+
+
+def said_about(user_id, topics: Sequence[str], relevant: str) -> list[Said]:
+    """The farmer's own sentences on these topics. relevant is a pattern that a fact must match to be looked up."""
+    space, found = space_for(user_id), {}
+    with _logged("search"):
+        for topic in topics:
+            found |= {m.id: m for m in space.search(topic, limit=25) if re.search(relevant, m.text, re.I)}
+    with _logged("get"):
+        return [_said(space.memories.get(i).memory, m.text) for i, m in found.items()]
+
+
+def _said(m, fact: str) -> Said:
+    quote, about = m.quote or "", re.fullmatch(r"\d{4}-\d\d-\d\d", m.date or "")
+    dated = re.match(r"\[(\d{4}-\d\d-\d\d)\]\s*", quote)  # the demo clock's date, added by remember()
+    day = date.fromisoformat(dated[1] if dated else (m.said_at or m.learned_at)[:10])
+    return Said(day, quote[dated.end():] if dated else quote, fact, date.fromisoformat(m.date) if about else None)
 
 
 def name_fact(name: str) -> str:
