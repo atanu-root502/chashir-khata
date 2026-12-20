@@ -100,6 +100,7 @@ class Said:
     words: str  # their own sentence
     fact: str = ""  # how Geniffy wrote it down, in English
     about: date | None = None  # the day it is about, when Geniffy knows the exact one
+    source: str = ""  # sentences from the same message have the same one
 
 
 def said_about(user_id, topics: Sequence[str], relevant: str) -> list[Said]:
@@ -112,11 +113,21 @@ def said_about(user_id, topics: Sequence[str], relevant: str) -> list[Said]:
         return [_said(space.memories.get(i).memory, m.text) for i, m in found.items()]
 
 
+def everything_said(user_id) -> list[Said]:
+    """Every current memory in this one farmer's space, with their own sentences."""
+    memories = space_for(user_id).memories
+    with _logged("list"):
+        found = list(memories.iter())
+    with _logged("get"):
+        return [_said(memories.get(m.id).memory, m.text) for m in found]
+
+
 def _said(m, fact: str) -> Said:
     quote, about = m.quote or "", re.fullmatch(r"\d{4}-\d\d-\d\d", m.date or "")
     dated = re.match(r"\[(\d{4}-\d\d-\d\d)\]\s*", quote)  # the demo clock's date, added by remember()
     day = date.fromisoformat(dated[1] if dated else (m.said_at or m.learned_at)[:10])
-    return Said(day, quote[dated.end():] if dated else quote, fact, date.fromisoformat(m.date) if about else None)
+    return Said(day, quote[dated.end():] if dated else quote, fact, date.fromisoformat(m.date) if about else None,
+                str(getattr(getattr(m, "source", None), "id", None) or ""))
 
 
 def name_fact(name: str) -> str:

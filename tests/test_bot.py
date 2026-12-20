@@ -323,9 +323,11 @@ def test_the_command_menu_matches_the_handlers(app):
     asyncio.run(app.post_init(fake))  # what Telegram is sent on startup
     assert fake.bot.set_my_commands.await_args.args[0] == [
         ("start", "শুরু করুন ও অনুমতি দিন"), ("memory", "খাতায় কী মনে রেখেছি"), ("profile", "আপনার প্রোফাইল দেখুন"),
-        ("lite", "শুধু লেখা, ভয়েস ছাড়া (কম নেট)"), ("forget", "সব তথ্য মুছে ফেলুন"), ("date", "ডেমো তারিখ বদলান")]
+        ("mandi", "বাজারদর (নমুনা দাম)"), ("join", "গ্রামের সঙ্গে যুক্ত হোন"),
+        ("lite", "শুধু লেখা, ভয়েস ছাড়া (কম নেট)"), ("forget", "সব তথ্য মুছে ফেলুন"), ("date", "ডেমো তারিখ বদলান"),
+        ("village", "কৃষিকর্মীদের জন্য: গ্রামের খবর"), ("alert", "কৃষিকর্মীদের জন্য: সতর্কবার্তা পাঠান")]
     handled = [c for h in app.handlers[0] if isinstance(h, CommandHandler) for c in h.commands]
-    assert handled == ["start", "memory", "profile", "lite", "forget", "date"]
+    assert handled == ["start", "memory", "profile", "mandi", "join", "lite", "forget", "date", "village", "alert"]
 
 
 def test_the_bot_still_starts_when_the_menu_cannot_be_set(app):

@@ -65,6 +65,11 @@ class Plot:
     harvest: date | None = None
 
 
+def at_risk(text: str) -> bool:
+    """Whether a line tells of flooding, damage or low ground."""
+    return bool(_AT_RISK.search(unicodedata.normalize("NFC", text)))
+
+
 def mentioned(words: str) -> bool:
     return bool(_STORM.search(unicodedata.normalize("NFC", words)))
 

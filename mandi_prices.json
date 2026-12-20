@@ -1,0 +1,16 @@
+{
+  "simulated": true,
+  "note": "SIMULATED sample data for the demo. These are not real market prices and must never be used to sell or buy.",
+  "unit_bn": "টাকা প্রতি কুইন্টাল",
+  "previous_date": "2026-09-13",
+  "date": "2026-09-20",
+  "crops": {"paddy": "ধান", "mustard": "সরষে", "potato": "আলু"},
+  "mandis": [
+    {"name_bn": "ক্যানিং", "prices": {
+      "paddy": {"previous": 2200, "now": 2350}, "mustard": {"previous": 5800, "now": 5900}, "potato": {"previous": 1400, "now": 1380}}},
+    {"name_bn": "বর্ধমান", "prices": {
+      "paddy": {"previous": 2250, "now": 2280}, "mustard": {"previous": 5900, "now": 6250}, "potato": {"previous": 1350, "now": 1170}}},
+    {"name_bn": "কৃষ্ণনগর", "prices": {
+      "paddy": {"previous": 2240, "now": 2260}, "mustard": {"previous": 5850, "now": 5880}, "potato": {"previous": 1380, "now": 1420}}}
+  ]
+}

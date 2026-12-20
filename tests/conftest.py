@@ -8,6 +8,13 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).parents[1] / ".env")
 
 
+@pytest.fixture(autouse=True)
+def own_database(monkeypatch, tmp_path):
+    """No test ever touches the bot's real state.sqlite3."""
+    import state
+    monkeypatch.setattr(state, "PATH", tmp_path / "test.sqlite3")
+
+
 @pytest.fixture
 def farmer():
     """A synthetic farmer whose space is always erased afterwards."""

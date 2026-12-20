@@ -16,11 +16,13 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 import advisor
 import guard
 import guardrails
+import mandi
 import memory
 import photo
 import speech
 import state
 import storm
+import village
 
 log = logging.getLogger("bot")
 KEYS = ("GENIFFY_API_KEY", "TELEGRAM_BOT_TOKEN", "SARVAM_API_KEY", "GEMINI_API_KEY")
@@ -34,7 +36,7 @@ LATE = timedelta(minutes=2)  # a reply later than this starts with an apology
 
 WELCOME = ("নমস্কার! আমি চাষির খাতা 🌾\n"
            "আপনার জমি, ফসল, স্প্রে আর ক্ষতির কথা মনে রেখে পরামর্শ দিই।\n\n"
-           "রাজি হলে আপনার কথা লেখা করে খাতায় (Geniffy) জমা থাকবে। নাম আর জমির হিসেব বটের নিজের কাছেও থাকবে। কথা বোঝা ও উত্তর দেওয়ার জন্য তা "
+           "রাজি হলে আপনার কথা লেখা করে খাতায় (Geniffy) জমা থাকবে। নাম, জমির হিসেব আর পরের কাজের তারিখ বটের নিজের কাছেও থাকবে। কথা বোঝা ও উত্তর দেওয়ার জন্য তা "
            "Sarvam আর Google Gemini-তেও যাবে। ছবি পাঠালে তা শুধু Gemini দেখবে, খাতায় জমা থাকবে না। যখন খুশি /forget লিখে সব মুছতে পারবেন।\n"
            "এটি পরীক্ষামূলক: আসল নাম বা ফোন নম্বর বলবেন না।\n\nআপনি কি রাজি?")
 ASK_NAME = ("ধন্যবাদ! আপনার নাম কী?\n\n🎤 বলুন বা লিখুন। যে নামে ডাকলে ভালো লাগে, যেমন সুশীল বিশ্বাস বা বর্ষা বিশ্বাস। "
@@ -58,6 +60,19 @@ FORGOTTEN = "সব মুছে দিয়েছি। আবার শুর
 KEPT = "ঠিক আছে, কিছু মুছিনি।"
 LITE_ON = "📄 সাশ্রয়ী মোড চালু হলো। এখন থেকে শুধু লেখা পাঠাব, ভয়েস নয়। ভয়েস ফেরাতে আবার /lite লিখুন।"
 LITE_OFF = "🔊 সাশ্রয়ী মোড বন্ধ হলো। এখন থেকে ভয়েস আর লেখা দুটোই পাঠাব।"
+JOIN_HOW = "গ্রামের কোড দিয়ে এভাবে লিখুন: /join কোড"
+NO_VILLAGE = "এই কোডের কোনো গ্রাম পেলাম না। কোডটা আবার মিলিয়ে নিন।"
+ASK_SHARE = ("🏡 আপনি {} এর সঙ্গে যুক্ত।\n\nএটা আলাদা অনুমতি: গ্রামের কৃষিকর্মী কি আপনার নাম, জমি, ফসল, শেষ স্প্রে, ক্ষতির কথা আর পরের কাজের "
+             "তারিখ দেখতে পারবেন, আর আপনাকে ঝড় ও বাজারদরের খবর পাঠাতে পারবেন?\n\nনা বললেও খাতা আগের মতোই চলবে। যখন খুশি /join লিখে মত বদলাতে পারবেন। "
+             "এখন ভাগ করা আছে: {}।")
+SHARED = "ঠিক আছে, {} এর কর্মী এখন আপনার খাতার ওই অংশটুকু দেখতে পারবেন। বন্ধ করতে /join লিখুন।"
+NOT_SHARED = "ঠিক আছে, গ্রামের কর্মী আপনার খাতার কিছুই দেখতে পাবেন না।"
+OLD_QUESTION = "এই প্রশ্নটা পুরনো। আবার /join লিখুন।"
+WORKERS_ONLY = "এই কমান্ড শুধু গ্রামের কৃষিকর্মীদের জন্য। আপনার টেলিগ্রাম আইডি: {}"
+NOBODY_SHARES = "🏡 {}: এখনও কোনো চাষি আপনাকে দেখার অনুমতি দেননি।"
+ALERT_HOW = "চাষিদের ঝড়ের খবর বা বাজারদরের খবর পাঠাতে এভাবে লিখুন:\n/alert cyclone কাল বিকেলে ঝড় আসতে পারে\n/alert mandi"
+NO_BIG_MOVE = "কোনো দাম ৫ শতাংশের বেশি বদলায়নি, তাই কাউকে খবর পাঠাইনি। দাম দেখতে /mandi লিখুন।"
+STORM_HOLD = "ঝড়ের সতর্কতা আছে। ঝড় থামার ৪৮ ঘণ্টা পর পর্যন্ত স্প্রে করবেন না।"
 NO_BENGALI_NOTES = "খাতা খুলেছি, কিন্তু এখন বাংলায় লিখে দিতে পারছি না। একটু পরে আবার /memory লিখুন।"
 
 
@@ -171,7 +186,7 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         await query.answer()
     except TelegramError as e:  # this only stops the button's spinner, so the press still counts
         log.warning("could not answer the button press: %s", type(e).__name__)
-    action, choice = query.data.split(":")
+    action, choice, *rest = query.data.split(":")
     async with turn[user]:
         if action == "consent":
             state.set_consent(user, choice == "yes")
@@ -179,6 +194,9 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             if choice == "yes" and not name:
                 state.set_name(user, None)  # their next message is read as the answer
             reply = DECLINED if choice == "no" else NAME_HEARD.format(name) if name else ASK_NAME
+        elif action == "share":  # the button holds the village it asked about, so an old one can't open another
+            counted, home = state.set_share(user, int(rest[0]), choice == "yes"), state.tenant_of_farmer(user)
+            reply = OLD_QUESTION if not counted else SHARED.format(home["name"]) if choice == "yes" else NOT_SHARED
         elif choice == "no":
             reply = KEPT
         else:
@@ -234,6 +252,8 @@ def _profile_text(profile: dict) -> str:
         lines.append(f"🌾 {plot['name']}: " + (", ".join(x for x in (size, plot["crop"]) if x) or "আর কিছু জানি না"))
     if not profile["plots"]:
         lines.append("জমি: এখনও জানি না। কোন জমি কত বিঘা, কী ফসল, বলুন।")
+    if home := state.tenant_of_farmer(profile["telegram_id"]):
+        lines.append(f"🏡 গ্রাম: {home['name']}, কর্মীর সঙ্গে ভাগ করা: {'হ্যাঁ' if profile['share_with_worker'] else 'না'}")
     if profile["lite"]:
         lines.append("📄 সাশ্রয়ী মোড চালু: শুধু লেখা, ভয়েস নয়।")
     return "\n".join([*lines, "", "সব কথা দেখতে /memory, সব মুছতে /forget।"])
@@ -248,6 +268,140 @@ async def toggle_lite(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     on = not state.is_lite(user)
     state.set_lite(user, on)
     await chat.say(LITE_ON if on else LITE_OFF)
+
+
+async def join_village(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/join CODE links a farmer to a village; /join alone asks about sharing again. Sharing is off until they say yes."""
+    chat, user = Exchange(update.message), update.effective_user.id
+    if not guardrails.may_process(user):
+        await chat.say(ASK_CONSENT)
+        return
+    if ctx.args:
+        found = state.tenant_by_code(ctx.args[0])
+        if not found:
+            await chat.say(NO_VILLAGE)
+            return
+        state.join(user, found["id"])
+    home = state.tenant_of_farmer(user)
+    if not home:
+        await chat.say(JOIN_HOW)
+        return
+    shares = "হ্যাঁ" if state.profile(user)["share_with_worker"] else "না"
+    buttons = InlineKeyboardMarkup([[InlineKeyboardButton("✅ হ্যাঁ, পারবেন", callback_data=f"share:yes:{home['id']}"),
+                                     InlineKeyboardButton("❌ না", callback_data=f"share:no:{home['id']}")]])
+    await chat.say(ASK_SHARE.format(home["name"], shares), reply_markup=buttons)
+
+
+async def show_mandi(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    chat, user = Exchange(update.message), update.effective_user.id
+    allowed = guardrails.may_process(user) or state.tenant_of_worker(user)
+    await chat.say(mandi.table() if allowed else ASK_CONSENT)
+
+
+async def _views(chat: Exchange, worker: int, today: date):
+    """Each farmer who shares with this worker, one at a time, each from their own space and nobody else's."""
+    for farmer in state.shared_farmers(worker):
+        person = farmer["telegram_id"]
+        if not state.may_see(worker, person):
+            continue  # they said no while the others were being read
+        try:
+            said = await chat.step(asyncio.to_thread(memory.everything_said, person))
+            notes = await chat.step(asyncio.to_thread(memory.recall, person, storm.CUE))
+            yield village.look(farmer, said, notes, today)
+        except GeniffyError:
+            yield village.unread(farmer)
+
+
+async def show_village(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    """For workers: every farmer in their village who agreed to share."""
+    user = update.effective_user.id
+    async with Exchange(update.message, ChatAction.TYPING) as chat:
+        home = state.tenant_of_worker(user)
+        if not home:
+            await chat.say(WORKERS_ONLY.format(user))
+            return
+        today = state.today(user)
+        views = [v async for v in _views(chat, user, today)]
+        views = [v for v in views if state.may_see(user, v.id)]
+        if not views:
+            await chat.say(NOBODY_SHARES.format(home["name"]))
+            return
+        page = ""
+        for block in village.describe(home["name"], views, today):
+            if page and len(page) + len(block) > guardrails.MAX_REPLY - 200:
+                await chat.say(page, diary=True)
+                page = ""
+            page = f"{page}\n\n{block}".strip()
+        await chat.say(page, diary=True)
+
+
+async def send_alert(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """For workers: /alert cyclone TEXT, or /alert mandi. Each farmer gets their own message."""
+    user = update.effective_user.id
+    async with Exchange(update.message, ChatAction.TYPING) as chat:
+        home = state.tenant_of_worker(user)
+        if not home:
+            await chat.say(WORKERS_ONLY.format(user))
+            return
+        kind, text = (ctx.args[0].lower() if ctx.args else ""), " ".join(ctx.args[1:] if ctx.args else [])
+        if kind not in ("cyclone", "mandi") or (kind == "cyclone" and not text):
+            await chat.say(ALERT_HOW)
+            return
+        if kind == "cyclone" and not (text := guardrails.worker_text(text)):
+            await chat.say(guardrails.ALERT_REFUSED)
+            return
+        if kind == "mandi" and not mandi.big_moves():
+            await chat.say(NO_BIG_MOVE)
+            return
+        today, sent, failed_for, samples = state.today(user), [], [], []
+        async for view in _views(chat, user, today):
+            answer = (village.storm_alert(view, home["name"], text, today) if kind == "cyclone"
+                      else village.mandi_alert(view, home["name"], today))
+            if not answer:
+                continue
+            async with turn[view.id]:
+                if not state.may_see(user, view.id):
+                    continue
+                if state.is_synthetic(view.id):  # nobody is there, so the worker sees what would have been sent
+                    samples.append((view.name, answer))
+                elif await _push(ctx.bot, view, answer, today):
+                    sent.append(view.name)
+                else:
+                    failed_for.append(view.name)
+                    continue
+                if kind == "cyclone":
+                    state.set_storm_alert(view.id, today)
+                    state.set_next(view.id, today, "storm")
+        await chat.say(_alert_report(sent, failed_for, samples))
+        for name, answer in samples:
+            await chat.say(f"🧪 {name} পেতেন:\n\n{name}, {answer.text(today)}")
+
+
+def _alert_report(sent: list[str], failed_for: list[str], samples: list) -> str:
+    lines = [f"✅ পাঠানো হয়েছে: {', '.join(sent)}"] if sent else []
+    lines += [f"⚠️ পাঠানো গেল না: {', '.join(failed_for)}"] if failed_for else []
+    lines += [f"🧪 বানানো চাষি, তাই পাঠানো হয়নি: {', '.join(name for name, _ in samples)}। তাঁদের বার্তা নিচে দেখুন।"] if samples else []
+    return "\n".join(lines) or "কাউকে পাঠানোর মতো কিছু ছিল না।"
+
+
+async def _push(bot, view: village.View, answer: advisor.Answer, today: date) -> bool:
+    """Send one farmer an alert they did not ask for just now. True once the text has gone out."""
+    chat = Exchange(None, can_be_late=False, lite=state.is_lite(view.id))
+    chat.told = True  # they are not waiting for anything, so never ask them to wait
+    written, ogg = guardrails.ends_with_step(f"{view.name}, {answer.text(today)}", advisor.default_step(today)), b""
+    try:
+        if not chat.lite:
+            ogg = await chat.twice(lambda: speech.speak(guardrails.voice(answer.voice(today), view.name)))
+            await chat.twice(lambda: bot.send_voice(view.id, ogg))
+    except (speech.SpeechError, Offline, TelegramError) as e:
+        log.error("alert voice failed: %s", type(e).__name__)
+    try:
+        await chat.twice(lambda: bot.send_message(view.id, guardrails.outgoing(written)))
+    except (Offline, TelegramError) as e:  # such as a farmer who blocked the bot
+        log.error("alert text failed: %s", type(e).__name__)
+        return False
+    log.info("alert size: voice %s, text %s", guardrails.size(ogg), guardrails.size(written))
+    return True
 
 
 async def set_date(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -426,6 +580,9 @@ async def _guarded(chat: Exchange, user: int, words: str, notes: str, answer: ad
                    today: date) -> advisor.Answer:
     """Every answer passes here. A spray goes out only after the farmer's own records show that the time is right."""
     spray = answer.treatment or answer.held
+    warned = (state.profile(user) or {}).get("storm_alert")
+    if spray and warned and 0 <= (today - date.fromisoformat(warned)).days <= village.STORM_HOLD_DAYS:
+        return guard.no_dose(answer, today, STORM_HOLD)
     if answer.plan or not (spray or guard.asks_to_spray(words)):
         return answer
     try:
@@ -525,6 +682,7 @@ async def _save(chat: Exchange, user: int, words: str, answer: advisor.Answer | 
         await asyncio.to_thread(memory.remember, user, words, today)
         if answer:
             state.add_plots(user, answer.plots_heard)
+            state.set_next(user, answer.when, "spray" if answer.treatment else "storm" if answer.plan else "look")
     except GeniffyError:
         await chat.say(NOT_SAVED)
 
@@ -548,10 +706,21 @@ COMMANDS = (  # the handlers and Telegram's command menu both come from here, so
     ("start", start, "শুরু করুন ও অনুমতি দিন"),
     ("memory", show_memory, "খাতায় কী মনে রেখেছি"),
     ("profile", show_profile, "আপনার প্রোফাইল দেখুন"),
+    ("mandi", show_mandi, "বাজারদর (নমুনা দাম)"),
+    ("join", join_village, "গ্রামের সঙ্গে যুক্ত হোন"),
     ("lite", toggle_lite, "শুধু লেখা, ভয়েস ছাড়া (কম নেট)"),
     ("forget", ask_forget, "সব তথ্য মুছে ফেলুন"),
     ("date", set_date, "ডেমো তারিখ বদলান"),
+    ("village", show_village, "কৃষিকর্মীদের জন্য: গ্রামের খবর"),
+    ("alert", send_alert, "কৃষিকর্মীদের জন্য: সতর্কবার্তা পাঠান"),
 )
+
+
+async def _prepare(app: Application) -> None:
+    """Runs once when the bot starts."""
+    for entry in state.sync_workers(os.environ.get("WORKER_IDS", "")):
+        log.warning("WORKER_IDS: could not use %r. Write telegram_id:join_code, with a code that exists.", entry)
+    await _set_menu(app)
 
 
 async def _set_menu(app: Application) -> None:
@@ -575,11 +744,11 @@ def main() -> None:
            # Generous limits for slow networks. media_write_timeout is the write limit for sending voice notes.
            .connect_timeout(20).read_timeout(30).write_timeout(30).media_write_timeout(30).pool_timeout(10)
            .get_updates_connect_timeout(20).get_updates_read_timeout(30).get_updates_write_timeout(30)
-           .get_updates_pool_timeout(10).post_init(_set_menu).build())
+           .get_updates_pool_timeout(10).post_init(_prepare).build())
     private = filters.ChatType.PRIVATE  # never in groups: one farmer, one space
     for name, handler, _ in COMMANDS:
         app.add_handler(CommandHandler(name, handler, private))
-    app.add_handler(CallbackQueryHandler(pressed, pattern=r"^(consent|forget):(yes|no)$"))
+    app.add_handler(CallbackQueryHandler(pressed, pattern=r"^(?:(?:consent|forget):(?:yes|no)|share:(?:yes|no):\d+)$"))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE
                                    & (filters.VOICE | filters.TEXT & ~filters.COMMAND), heard))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE

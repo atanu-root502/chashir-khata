@@ -61,7 +61,7 @@ def _number(text: str) -> int:
     return _NUMBERS.get(text) or int(text.translate(_TO_LATIN)) if text in _NUMBERS or text.translate(_TO_LATIN).isdigit() else 0
 
 
-def _clauses(text: str) -> list[str]:
+def clauses(text: str) -> list[str]:
     return [c.strip() for c in re.split(r"[।?!,;\n]|\.(?=\s|$)", _nfc(text)) if c.strip()]
 
 
@@ -103,7 +103,7 @@ def spray_day(clause: str, said: date) -> date:
 
 def harvest_day(text: str, said: date) -> date | None:
     """The day the farmer says the paddy will be cut, when they give one."""
-    for clause in _clauses(text):
+    for clause in clauses(text):
         if not _CUT.search(clause) or _NOT_PADDY.search(clause):
             continue
         if m := _AHEAD.search(clause):
@@ -138,7 +138,7 @@ def plots_in(text: str, known: set[str]) -> set[str]:
 
 
 @dataclass
-class _Spray:
+class Spray:
     day: date
     product: dict | None  # its agronomy.json entry, if it is one of ours
     plots: set[str]
@@ -146,28 +146,28 @@ class _Spray:
     words: str
 
 
-def _sprays(told: Iterable[Said], known: set[str], notes: str) -> list[_Spray]:
+def sprays_told(told: Iterable[Said], known: set[str], notes: str) -> list[Spray]:
     found = []
     for s in told:
         words, fact = _nfc(s.words), s.fact
         whole = next((line for _, line in advisor._MEMORY_LINE.findall(notes) if words and words in line), words)
-        clauses = _clauses(words)
-        for c in clauses:
+        parts = clauses(words)
+        for c in parts:
             m = _DONE.search(c)
             if not m or _ASKED.search(c[:m.end()]) or _LONG_AGO.search(whole):
                 continue
-            found.append(_Spray(spray_day(c, s.day), advisor.product_in(c) or advisor.product_in(words) or advisor.product_in(fact),
+            found.append(Spray(spray_day(c, s.day), advisor.product_in(c) or advisor.product_in(words) or advisor.product_in(fact),
                                 plots_in(c, known) or plots_in(whole, known), s.day, words))
-        denied = any(_ASKED.search(c) or _bengali(rf"{_MEDICINE}\s+(?:{_WORD}+\s+)?{_WORD}*(?:নি|নাই)(?!{_WORD})").search(c) for c in clauses)
-        if (not any(_DONE.search(c) for c in clauses) and not denied and not _LONG_AGO.search(whole)
+        denied = any(_ASKED.search(c) or _bengali(rf"{_MEDICINE}\s+(?:{_WORD}+\s+)?{_WORD}*(?:নি|নাই)(?!{_WORD})").search(c) for c in parts)
+        if (not any(_DONE.search(c) for c in parts) and not denied and not _LONG_AGO.search(whole)
                 and re.search(r"\bsprayed\b", fact, re.I) and not re.search(r"\b(?:not|never|last year)\b", fact, re.I)):
             # The farmer put it in words this file does not know, but Geniffy understood it as a spray.
-            found.append(_Spray(s.about or s.day, advisor.product_in(fact), plots_in(whole, known), s.day, words))
+            found.append(Spray(s.about or s.day, advisor.product_in(fact), plots_in(whole, known), s.day, words))
     return found
 
 
 def asks_to_spray(words: str) -> bool:
-    return any(_WILL.search(c) for c in _clauses(words))
+    return any(_WILL.search(c) for c in clauses(words))
 
 
 def _harvests(told: Iterable[Said], known: set[str], here: set[str]) -> list[date]:
@@ -186,24 +186,29 @@ def _elsewhere(plots: set[str], here: set[str]) -> bool:
     return bool(plots and here and not plots & here)
 
 
+def with_notes(said: Sequence[Said], notes: str) -> list[Said]:
+    """Add what is only in the briefing, because Geniffy has not finished learning it."""
+    facts, told = {s.fact for s in said}, list(said)
+    for day, line in advisor._MEMORY_LINE.findall(_nfc(notes)):
+        if line not in facts:
+            bengali, day = re.search(r"[\u0980-\u09ff]", line), date.fromisoformat(day)
+            told.append(Said(day, line if bengali else "", "" if bengali else line, day))
+    return told
+
+
 def check(answer: advisor.Answer, words: str, notes: str, said: Sequence[Said], plot_names: Iterable[str],
           today: date) -> advisor.Answer:
     """The same answer, or a refusal without any dose when this plot was sprayed too recently or is near harvest."""
     notes = _nfc(notes)
-    facts = {s.fact for s in said}
-    told = [*said, Said(today, words)]
-    for day, line in advisor._MEMORY_LINE.findall(notes):  # what Geniffy has not finished learning is only here
-        if line not in facts:
-            bengali = re.search(r"[\u0980-\u09ff]", line)
-            told.append(Said(date.fromisoformat(day), line if bengali else "", "" if bengali else line, date.fromisoformat(day)))
+    told = [*with_notes(said, notes), Said(today, words)]
     known = set().union(*(landmarks(n) for n in plot_names)) if plot_names else set()
     here = plots_in(words, known)
     wanted = answer.treatment or answer.held
 
-    sprays = _sprays(told, known, notes)
+    sprays = sprays_told(told, known, notes)
     days_known = {s.day for s in sprays}
     if answer.last_spray and answer.last_spray not in days_known:
-        sprays.append(_Spray(answer.last_spray, None, set(), answer.last_spray, ""))
+        sprays.append(Spray(answer.last_spray, None, set(), answer.last_spray, ""))
     blocks = [(s, until) for s in sprays if not _elsewhere(s.plots, here)
               for blocked, until in [_wait(s, wanted, today)] if blocked]
     # No known interval is the strictest, then the latest date. Between equals, prefer the one that names the medicine.
@@ -227,7 +232,7 @@ def check(answer: advisor.Answer, words: str, notes: str, said: Sequence[Said], 
                    sprayed=advisor.Record(last.said, "", words=last.words) if last and last.words and last.said < today else None)
 
 
-def _wait(spray: _Spray, wanted: dict | None, today: date) -> tuple[bool, date | None]:
+def _wait(spray: Spray, wanted: dict | None, today: date) -> tuple[bool, date | None]:
     """Whether this spray is too recent for another, and from which day it is allowed. None: no source says."""
     days = (today - spray.day).days
     if not 0 <= days <= advisor.MAX_DAYS_AHEAD:
@@ -241,7 +246,7 @@ def _wait(spray: _Spray, wanted: dict | None, today: date) -> tuple[bool, date |
     return days < gap, spray.day + timedelta(days=gap)
 
 
-def _recent(spray: _Spray, until: date | None) -> str:
+def _recent(spray: Spray, until: date | None) -> str:
     start = f"আপনি {advisor.bengali_date(spray.day)} তারিখে {spray.product['product_bn'] if spray.product else 'ওষুধ'} দিয়েছেন"
     if until:
         return f"{start}, {advisor.bengali_date(until)} এর আগে আবার দেবেন না।"

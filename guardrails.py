@@ -30,6 +30,9 @@ def _pattern(pattern: str) -> re.Pattern:
 MAX_TEXT = 500  # characters
 MAX_VOICE = speech.MAX_SECONDS  # 30 seconds
 
+MAX_ALERT = 200  # characters a worker may add to an alert
+ALERT_REFUSED = ("সতর্কবার্তাটা পাঠাইনি। বাংলায়, ২০০ অক্ষরের মধ্যে লিখুন। ওষুধের নাম, মাত্রা বা খারাপ কথা রাখা যাবে না।")
+
 TEXT_TOO_LONG = "লেখাটা খুব বড়। ৫০০ অক্ষরের মধ্যে ছোট করে লিখুন।"
 REDIRECT = "মাফ করবেন, আমি শুধু চাষবাসের ব্যাপারে সাহায্য করতে পারি।"
 REDIRECT_STEP = "আপনার জমি, ফসল বা রোগের কথা বলুন"
@@ -133,6 +136,14 @@ def is_off_topic(topic: str, words: str) -> bool:
 
 def _about_farm(words: str) -> bool:
     return bool(_FARM.search(_nfc(words)))
+
+
+def worker_text(text: str) -> str | None:
+    """A worker's own words for an alert, cleaned, or None when farmers must not get them from the bot."""
+    words = re.sub(r"[“”\"]", "", clean(text))  # it will be quoted, and quotes may not hide anything from the last check
+    if not words or len(words) > MAX_ALERT or not is_bengali(words) or names_chemical(words) or _ABUSE.search(_nfc(words)):
+        return None
+    return words
 
 
 # ---- Output ----

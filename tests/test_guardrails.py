@@ -290,10 +290,10 @@ def test_every_text_the_bot_itself_writes_passes_the_last_check():
 
 def test_everything_sent_to_telegram_goes_through_the_last_check():
     code = Path(bot.__file__).read_text("utf-8")
-    sends = re.findall(r"\.(?:reply_text|edit_message_text)\((.{0,22})", code)
-    assert len(sends) == 4 and all(s.startswith("guardrails.outgoing(") for s in sends)
-    assert re.findall(r"speech\.speak\((.{0,17})", code) == ["guardrails.voice("]
-    assert "reply_photo" not in code and "send_message" not in code
+    sends = re.findall(r"\.(?:reply_text|edit_message_text|send_message)\((?:view\.id, )?(.{0,22})", code)
+    assert len(sends) == 5 and all(s.startswith("guardrails.outgoing(") for s in sends)
+    assert re.findall(r"speech\.speak\((.{0,17})", code) == ["guardrails.voice("] * 2
+    assert "reply_photo" not in code and "send_photo" not in code
 
 
 @pytest.mark.parametrize("late", ["", bot.SORRY_LATE])

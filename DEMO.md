@@ -39,3 +39,23 @@ Do this after step 11. It uses the plot by the road.
 - `/date 2026-09-23`, then say: "রাস্তার পাশের জমিতে জলের কাছে খোলে সাপের চামড়ার মতো ছোপ। আবার স্প্রে করব?" The bot says, by
   voice and in the text: "আপনি ২০ সেপ্টেম্বর তারিখে প্রপিকোনাজোল দিয়েছেন, ৩০ সেপ্টেম্বর এর আগে আবার দেবেন না।" There is no dose.
 - Say: "নদীর ধারের জমির ধান কাটব ১৫ দিন পরে। স্প্রে করব?" It refuses, because harvest is too close.
+
+## Stretch: the village view for extension workers (about 60 seconds more)
+
+Get ready before recording:
+
+1. `.venv/bin/python scripts/seed_demo.py` makes the village "গোসাবা কৃষক সংঘ" with three made-up farmers. It takes under a minute.
+2. Send `/village` to the bot. It answers with your Telegram ID.
+3. Put `WORKER_IDS=<your id>:GOSABA` in `.env` and restart the bot.
+
+Then, as the worker:
+
+- `/date 2026-09-20`, then `/village`. Two farmers have an overdue follow-up (⏰), and two have a plot that flooded or lies low (🌊).
+  Point out that each block comes from that farmer's own memory space.
+- `/alert cyclone কাল বিকেলে ঝড় আসতে পারে`. The made-up farmers have no Telegram, so the bot shows what each would get. Every
+  alert starts with a different plot: the riverside one, the one by the road, the one by the canal.
+- `/alert mandi`. Prices are **simulated**, and each message says so. Only farmers who grow a crop that moved by more than 5% are in it.
+
+To show a real alert arriving, use a second phone as a farmer: `/start`, agree, then `/join GOSABA`. Run `/village` before tapping
+**হ্যাঁ, পারবেন** and that farmer is missing; run it after and they are there. Then send the cyclone alert.
+Do this last: for two days on the demo clock after a storm alert, that farmer gets no spray advice.

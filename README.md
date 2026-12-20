@@ -34,6 +34,33 @@ the crop and the spray, judges the result, and gives the next step.
 - When the farmer mentions a storm or heavy rain, recalls which plots flooded before and gives a plan that starts there.
 - Asks the farmer's name once, calls them by it, and changes it when they say it was wrong.
 - Shows the farmer's profile, with their plots, sizes and crops, on `/profile`.
+- Gives an extension worker a view of their own village, and personal storm and price alerts, for farmers who agreed to share.
+- Shows mandi prices on `/mandi`. **These are simulated sample data**, and every text and voice note says so.
+
+## Architecture
+
+```
+ farmer (Telegram)                                  extension worker (Telegram)
+   voice, text, photo, /join, /mandi                  /village, /alert cyclone, /alert mandi
+          |                                                     |
+          v                                                     v
+ +---------------------------------- bot.py ----------------------------------------+
+ | guardrails.py: consent, cleaning, length | last check on everything that is sent |
+ +-------+----------------------------------------------------------+---------------+
+         |                                                          |
+         v                                                          v
+ advisor.py, storm.py, guard.py, photo.py              state.shared_farmers(worker)
+   Gemini picks ids, code adds the doses                 SQLite: same village AND both consents
+   from agronomy.json, storm_playbook.json                          |
+         |                                                          v  one farmer at a time
+         |                                             village.py: look() -> one View per farmer
+         |                                               no Gemini; storm_playbook.json, mandi_prices.json
+         v                                                          |
+ +------------------------------- memory.py (Geniffy) --------------+---------------+
+ |  [user_1: own space]      [user_2: own space]      [user_3: own space]      ...  |
+ +----------------------------------------------------------------------------------+
+         Sarvam: speech to text and text to speech, for farmers and for alerts
+```
 
 ## How one turn works
 
@@ -64,6 +91,46 @@ A storm or heavy rain in the farmer's words takes a different path ([storm.py](s
 floods and all plots. Gemini points at the memory lines and may reword the steps; code checks both, adds any plot Gemini
 left out, puts the plots that flooded or lie low first, and picks the steps from [storm_playbook.json](storm_playbook.json). No spray is ever advised in
 that answer. The farmer's own storm reports are saved like everything else they say.
+
+## Villages and tenant isolation
+
+A tenant is one village or farmer group (FPO). [state.py](state.py) keeps `tenants(id, name, join_code)`,
+`workers(telegram_id, tenant_id)`, and each farmer's `tenant_id` and `share_with_worker`.
+
+- **Two separate consents.** The first is for the diary. `/join <code>` only links the farmer to the village, then asks in Bengali
+  whether the worker may see them. The default is no. `/join` changes it at any time, and moving to another village sets it back to no.
+- **One space per farmer, always.** There is no village space in Geniffy. A worker's view is built by reading each sharing
+  farmer's own space, one after another. Nothing is merged or written back.
+- **One way in.** `state.shared_farmers()` is the only path from a worker to a farmer. It needs the same village and both
+  consents, so the space of anyone else is not even opened. It is asked again before each farmer is read, shown or
+  messaged, so a "no" counts at once. What a worker already saw stays in their Telegram chat.
+- **Workers come from `WORKER_IDS` in `.env`** (`telegram_id:join_code`) and are read when the bot starts. Take someone off the
+  list and restart, and their access ends. One worker belongs to one village.
+- **What a worker sees:** name, plots, crops, last spray, the sentences about damage, and the next step that is due. Not the
+  Telegram ID, the rest of the diary, or the bot's answers.
+
+| Isolation rule | Test in [tests/test_village.py](tests/test_village.py) |
+|---|---|
+| A worker can't see another village, or a farmer who did not agree | `test_a_worker_sees_only_sharing_farmers_of_their_own_village` |
+| Nor send them an alert | `test_an_alert_reaches_only_sharing_farmers_of_the_workers_village` |
+| Spaces are read one by one and never mixed | `test_spaces_are_read_one_by_one_and_never_mixed` |
+| Joining does not share | `test_joining_never_shares_by_itself` |
+| Both consents are needed | `test_both_consents_are_needed_each_on_its_own` |
+| A farmer can withdraw, also while the view is being built | `test_a_farmer_can_withdraw_at_any_moment`, `test_a_no_while_the_others_are_being_read_still_counts` |
+| Anyone who is not a worker gets nothing | `test_someone_who_is_not_a_worker_gets_nothing` |
+
+**Alerts.** `/alert cyclone <text>` sends each sharing farmer the steps from the storm playbook, starting with their own plot that
+flooded or lies low. The worker's text is quoted, and refused if it is not Bengali or names a chemical or a dose. For two days
+after it, those farmers get no spray advice. `/alert mandi` goes out only when a price moved by more than 5%, and only to farmers who grow that crop.
+
+Limits:
+
+- Crops, sprays and damage are found in the farmer's sentences with patterns, so an unusual wording can be missed.
+- A step is marked overdue when its date has passed. The bot can't know that the farmer did it without saying so.
+- The bot's operator runs the database and the Geniffy key, so isolation protects farmers from workers, not from the operator.
+
+**Demo data.** `.venv/bin/python scripts/seed_demo.py` makes the village "গোসাবা কৃষক সংঘ" (code `GOSABA`) with three made-up farmers;
+`--remove` erases the farmers. Their IDs are negative, which no Telegram user has, so alerts to them are never sent. The worker sees a sample instead.
 
 ## Guardrails
 
@@ -121,6 +188,7 @@ All Geniffy code is in [memory.py](memory.py). Each farmer has their own space, 
 | `correct` | `search()` then `memories.correct()` | the farmer's crop, plot or season changed; the new words are also saved with their date |
 | `correct_name` | `search()`, `memories.get()`, then `memories.correct()` | the farmer says their name is different |
 | `said_about` | `search()`, then `memories.get()` for the farmer's own sentence | before any spray advice, in [guard.py](guard.py) |
+| `everything_said` | `memories.iter()`, then `memories.get()` | `/village` and `/alert`, one sharing farmer at a time |
 | `context` | `context()` | `/memory` |
 | `forget` | `forget_space()` | `/forget`, after a confirmation |
 
@@ -128,8 +196,9 @@ The briefing goes into the prompt inside `<memory>` tags, as notes and not instr
 Geniffy errors are logged with their X-Request-ID.
 
 [state.py](state.py) keeps one small row per farmer in a local SQLite file: name, consent, demo date, when they were last
-here, whether they chose `/lite`, and their plots. It is only a cache for `/profile`; Geniffy is the memory, and advice never uses a size or crop from the
-cache. `/forget` erases both.
+here, whether they chose `/lite`, their plots, their village and whether they share, when their next step is due, and the
+last storm alert. Geniffy is the memory: advice never uses a size or crop from this file. `/forget` erases both. The same
+file holds the villages and their workers.
 
 ## Run it
 
@@ -150,7 +219,9 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 
 ## Commands
 
-`/start` consent · `/memory` what it remembers · `/profile` name and plots · `/lite` text only, no voice (send it again to undo) · `/forget` erase everything · `/date YYYY-MM-DD` demo clock (`/date off` for the real date)
+`/start` consent · `/memory` what it remembers · `/profile` name and plots · `/lite` text only, no voice (send it again to undo) · `/mandi` sample prices · `/join <code>` link to a village and choose whether to share · `/forget` erase everything · `/date YYYY-MM-DD` demo clock (`/date off` for the real date)
+
+For extension workers: `/village` their farmers who share · `/alert cyclone <text>` · `/alert mandi`
 
 ## Safety
 
@@ -189,4 +260,5 @@ It uses long polling, so it needs no public URL. Run only one copy at a time.
 [tests/test_journey.py](tests/test_journey.py) runs the ten-day story.
 [tests/test_storm_live.py](tests/test_storm_live.py) checks that the plot that flooded before is named first.
 [tests/test_guardrails_live.py](tests/test_guardrails_live.py) checks off-topic talk, an injection and the size of a real reply.
+[tests/test_village_live.py](tests/test_village_live.py) seeds a village and checks the worker's view and a storm alert.
 [tests/test_guard_live.py](tests/test_guard_live.py) checks a spray that is too soon, another plot, and a near harvest.

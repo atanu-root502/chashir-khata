@@ -108,7 +108,7 @@ def test_the_plot_is_found_in_the_whole_message_when_the_sentence_lacks_it():
     ("কাল স্প্রে করেছি এখন কী করব", 19), ("জমিতে প্রপিকোনাজোল মেরেছি", 20),
 ])
 def test_the_day_of_the_spray_is_worked_out_by_code(words, day):
-    [spray] = guard._sprays([told(words, fact="")], set(), "")
+    [spray] = guard.sprays_told([told(words, fact="")], set(), "")
     assert spray.day == date(2026, 9, day)
 
 
@@ -117,13 +117,13 @@ def test_the_day_of_the_spray_is_worked_out_by_code(words, day):
     "স্প্রে করিনি দাগ হয়েছে", "কোন ওষুধ দিয়েছিলাম", "দোকান থেকে ওষুধ কিনেছি", "পাতায় দাগ হয়েছে", "ওষুধ দিইনি",
 ])
 def test_these_words_are_not_a_spray(words):
-    assert guard._sprays([told(words, fact="The user sprayed the field." if "করিনি" in words or "কবে" in words else "")], set(), "") == []
+    assert guard.sprays_told([told(words, fact="The user sprayed the field." if "করিনি" in words or "কবে" in words else "")], set(), "") == []
 
 
 def test_a_spray_only_geniffy_understood_still_counts():
-    [spray] = guard._sprays([told("jomite propiconazole spray korlam kal", about=date(2026, 9, 19))], set(), "")
+    [spray] = guard.sprays_told([told("jomite propiconazole spray korlam kal", about=date(2026, 9, 19))], set(), "")
     assert spray.day == date(2026, 9, 19) and spray.product is T["sheath_blight"]
-    assert guard._sprays([told("", fact="The user has not sprayed the field.")], set(), "") == []
+    assert guard.sprays_told([told("", fact="The user has not sprayed the field.")], set(), "") == []
 
 
 def test_a_spray_told_in_this_very_message_counts():
