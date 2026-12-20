@@ -8,10 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import advisor
-import bot
-import photo
-import state
+from src.app import bot
+from src.server import advisor, photo, state
 from test_bot import tap
 
 USER, DAY = 1, date(2026, 9, 10)

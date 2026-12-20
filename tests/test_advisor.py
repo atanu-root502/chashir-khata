@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import advisor
+from src.server import advisor
 
 TODAY = date(2026, 12, 11)
 GOOD = {"advice": "আপনার গ্রামের ক্ষেতে দাগ কমছে, মিলিয়ে দেখুন।", "next_step": "ক্ষেত আবার দেখুন",

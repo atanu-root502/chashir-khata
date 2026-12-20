@@ -10,10 +10,8 @@ import telegram
 from geniffy import GeniffyError
 from telegram.error import BadRequest, TimedOut
 
-import advisor
-import bot
-import state
-import storm
+from src.app import bot
+from src.server import advisor, state, storm
 from test_bot import DAY, NETWORK, USER, WAIT, fresh_locks, understood, world  # noqa: F401
 from test_guard import RAW as SPRAY, REFUSED, told
 from test_guard import real as real_advise

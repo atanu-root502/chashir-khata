@@ -13,13 +13,8 @@ import httpx
 import pytest
 from telegram.constants import ChatAction
 
-import advisor
-import bot
-import guardrails
-import photo
-import speech
-import state
-import storm
+from src.app import bot
+from src.server import advisor, guardrails, photo, speech, state, storm
 from test_bot import DAY, USER, message, press, send, texts, world, fresh_locks, tap  # noqa: F401
 from test_gemini_retry import GOOD
 
@@ -255,12 +250,10 @@ def test_the_bot_does_not_start_with_a_banned_product(tmp_path):
     import shutil
     import subprocess
     import sys
-    here = Path(advisor.__file__).parent
-    for f in [*here.glob("*.py"), *here.glob("*.json")]:
-        shutil.copy(f, tmp_path)
-    book = tmp_path / "agronomy.json"
+    shutil.copytree(Path(advisor.__file__).parents[1], tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    book = tmp_path / "src" / "server" / "agronomy.json"
     book.write_text(book.read_text("utf-8").replace("Propiconazole 25% EC", "Endosulfan 35% EC"), "utf-8")
-    run = subprocess.run([sys.executable, "-c", "import advisor"], cwd=tmp_path, capture_output=True, text=True)
+    run = subprocess.run([sys.executable, "-c", "from src.server import advisor"], cwd=tmp_path, capture_output=True, text=True)
     assert run.returncode == 1 and "banned pesticide" in run.stderr
 
 

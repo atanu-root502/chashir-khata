@@ -8,12 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import advisor
-import bot
-import guardrails
-import memory
-import speech
-import state
+from src.app import bot
+from src.memory import memory
+from src.server import advisor, guardrails, speech, state
 from test_bot import WAIT, message
 from test_bot import texts as all_texts
 

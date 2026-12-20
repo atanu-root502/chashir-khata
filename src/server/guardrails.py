@@ -11,8 +11,7 @@ import unicodedata
 from datetime import date, timedelta
 from pathlib import Path
 
-import speech
-import state
+from src.server import speech, state
 
 log = logging.getLogger("guardrails")
 

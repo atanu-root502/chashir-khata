@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-import memory
+from src.memory import memory
 
 pytestmark = pytest.mark.live
 DAY = date(2026, 12, 1)

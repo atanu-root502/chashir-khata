@@ -14,7 +14,8 @@ Each answer is a short voice note and one line to read. **🔊 বিস্ত�
 6. Send a close photo of one leaf, with the caption "নদীর ধারের জমির পাতা". If the bot asks you to confirm the signs, say
    "হ্যাঁ, মিলছে" to get the card and the dose.
 7. Say: "আজ নদীর ধারের জমিতে অ্যাজক্সিস্ট্রবিন আর ট্রাইসাইক্লাজোল মেশানো ওষুধ স্প্রে করেছি।" This is the **save**.
-8. Wait 1 minute while Geniffy learns it. Then stop and restart the bot.
+8. Wait 1 minute while Geniffy learns it. Then stop the bot with Ctrl-C and start it again: `.venv/bin/python -m src.app.bot`
+   (`.venv/bin/python bot.py` does the same).
 9. `/date 2026-09-20`. This is the **return**, ten days later.
 10. Say: "কবে স্প্রে করেছিলাম আর কী ওষুধ দিয়েছিলাম? দাগ এখন কমেছে।" The bot **retrieves** the spray, names the
     medicine and the date from the diary, and **continues** with the next step. Code adds the name from memory; Gemini

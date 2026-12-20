@@ -7,10 +7,9 @@ from unittest.mock import AsyncMock
 import pytest
 from geniffy import GeniffyError
 
-import advisor
-import bot
-import memory
-import state
+from src.app import bot
+from src.memory import memory
+from src.server import advisor, state
 
 USER, DAY = 9, date(2026, 12, 1)
 FARM = "নদীর ধারের জমিতে ধানের পাতায় দাগ"

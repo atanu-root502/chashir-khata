@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-PATH = Path(__file__).with_name("state.sqlite3")
+PATH = Path(__file__).parents[2] / "state.sqlite3"  # in the project folder, not with the code
 INDIA = ZoneInfo("Asia/Kolkata")
 MAX_PLOTS = 20
 UNNAMED = "জমি"  # a plot the farmer has not named

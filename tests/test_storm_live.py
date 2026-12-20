@@ -4,8 +4,8 @@ from datetime import date
 
 import pytest
 
-import memory
-import storm
+from src.memory import memory
+from src.server import storm
 
 pytestmark = pytest.mark.live
 NEWS = "ঝড়ের খবর শুনেছি"

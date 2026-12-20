@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-import advisor
+from src.server import advisor
 
 BOOK = json.loads(Path(__file__).with_name("mandi_prices.json").read_text("utf-8"))
 CROPS = BOOK["crops"]

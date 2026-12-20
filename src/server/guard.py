@@ -9,9 +9,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
-import advisor
-import guardrails
-from memory import Said
+from src.memory.memory import Said
+from src.server import advisor, guardrails
 
 TOPICS = ("sprays and medicines the farmer has put on a plot", "when the farmer will harvest or cut the paddy")
 RELEVANT = r"spray|medicine|fungicide|pesticide|chemical|applied|harvest|cut|reap"  # facts worth a closer look

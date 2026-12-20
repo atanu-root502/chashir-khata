@@ -8,13 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import bot
-import guardrails
-import memory
-import speech
-import state
-import storm
-import village
+from src.app import bot
+from src.memory import memory
+from src.server import guardrails, speech, state, storm, village
 from test_bot import message, texts
 
 pytestmark = pytest.mark.live
@@ -22,7 +18,7 @@ WORKER, DAY = 900, date(2026, 9, 20)
 
 
 def test_the_demo_village_works_end_to_end():
-    spec = importlib.util.spec_from_file_location("seed_demo", Path(bot.__file__).with_name("scripts") / "seed_demo.py")
+    spec = importlib.util.spec_from_file_location("seed_demo", Path(bot.__file__).parents[2] / "scripts" / "seed_demo.py")
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     mine = [f | {"id": f["id"] - 8000} for f in script.FARMERS]  # never the real demo farmers

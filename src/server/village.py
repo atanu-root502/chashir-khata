@@ -10,11 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
-import advisor
-import guard
-import mandi
-import storm
-from memory import Said
+from src.memory.memory import Said
+from src.server import advisor, guard, mandi, storm
 
 KINDS = {"spray": "স্প্রে করা", "look": "ক্ষেত দেখে জানানো", "storm": "ঝড়ের প্রস্তুতি"}
 CROPS = {"ধান": "ধান", "আলু": "আলু", "সরষে": "সরষে", "সর্ষে": "সরষে", "সরিষা": "সরষে", "পাট": "পাট", "সবজি": "সবজি", "বেগুন": "বেগুন",

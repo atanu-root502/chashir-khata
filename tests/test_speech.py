@@ -8,7 +8,7 @@ import wave
 import httpx
 import pytest
 
-import speech
+from src.server import speech
 
 
 def test_audio_formats_both_ways():

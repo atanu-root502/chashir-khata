@@ -4,9 +4,8 @@ from datetime import date
 
 import pytest
 
-import advisor
-import memory
-import speech
+from src.memory import memory
+from src.server import advisor, speech
 
 pytestmark = pytest.mark.live
 DAY_0, DAY_10 = date(2026, 9, 10), date(2026, 9, 20)

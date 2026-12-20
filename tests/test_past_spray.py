@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 from geniffy import GeniffyError
 
-import advisor
-import bot
-import memory
+from src.app import bot
+from src.memory import memory
+from src.server import advisor
 
 DAY = date(2026, 9, 20)
 FACT = "The user sprayed a mix of azoxystrobin and tricyclazole medicine on the field by the river."

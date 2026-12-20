@@ -16,8 +16,8 @@ from pathlib import Path
 
 import httpx
 
-import guardrails
-from guardrails import DETAILS, MAX_MORE, MAX_SPOKEN, BadAnswer
+from src.server import guardrails
+from src.server.guardrails import DETAILS, MAX_MORE, MAX_SPOKEN, BadAnswer
 
 log = logging.getLogger("advisor")
 

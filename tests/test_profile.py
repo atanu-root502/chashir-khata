@@ -8,9 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 from geniffy import GeniffyError
 
-import advisor
-import bot
-import state
+from src.app import bot
+from src.server import advisor, state
 
 USER, DAY = 7, date(2026, 12, 1)
 RIVER = {"name": "নদীর ধারের জমি", "size": 2.0, "unit": "bigha", "crop": "ধান"}

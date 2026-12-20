@@ -10,10 +10,8 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import CommandHandler
 
-import advisor
-import bot
-import speech
-import state
+from src.app import bot
+from src.server import advisor, speech, state
 
 USER, DAY = 1, date(2026, 12, 1)
 WORDS = "পাতায় দাগ"

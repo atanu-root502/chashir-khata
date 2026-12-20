@@ -8,15 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram.error import BadRequest, TimedOut
 
-import advisor
-import bot
-import guardrails
-import mandi
-import photo
-import speech
-import state
-import storm
-import village
+from src.app import bot
+from src.server import advisor, guardrails, mandi, photo, speech, state, storm, village
 from test_bot import DAY, NETWORK, USER, WAIT, fresh_locks, message, send, tap, texts, world  # noqa: F401
 
 T = advisor.TREATMENTS

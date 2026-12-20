@@ -11,7 +11,7 @@ load_dotenv(Path(__file__).parents[1] / ".env")
 @pytest.fixture(autouse=True)
 def own_database(monkeypatch, tmp_path):
     """No test ever touches the bot's real state.sqlite3."""
-    import state
+    from src.server import state
     monkeypatch.setattr(state, "PATH", tmp_path / "test.sqlite3")
 
 
@@ -20,7 +20,7 @@ def farmer():
     """A synthetic farmer whose space is always erased afterwards."""
     if not os.environ.get("GENIFFY_API_KEY"):
         pytest.skip("GENIFFY_API_KEY is not set")
-    import memory
+    from src.memory import memory
     user = f"test_{uuid.uuid4().hex[:12]}"
     yield user
     memory.forget(user)

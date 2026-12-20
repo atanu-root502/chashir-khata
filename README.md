@@ -49,7 +49,7 @@ The brief asks for "Bengali, by voice or with minimal reading". A farmer who can
 | Second voice note, at most 350 characters | on a tap on **🔊 বিস্তারিত শুনুন** | product, dose for their plot, days between sprays and before harvest, spoken safety |
 
 - Storm plans, spray refusals, `/memory` and worker alerts work the same way: short voice note, one line, and the button for more.
-- Product, dose, waiting days and safety come from [agronomy.json](agronomy.json), in the card and the second voice note too.
+- Product, dose, waiting days and safety come from [agronomy.json](src/server/agronomy.json), in the card and the second voice note too.
   When 350 characters are too few, code leaves out whole optional parts, never the dose or the safety.
 - Code checks that the first voice note says the right day, and says it itself if Gemini left it out or named another.
 - The second voice note is made only on the first tap and then reused. Its text is only in the bot's memory, because replies
@@ -60,6 +60,11 @@ The brief asks for "Bengali, by voice or with minimal reading". A farmer who can
 Tests: [tests/test_minimal.py](tests/test_minimal.py).
 
 ## Architecture
+
+[![A farmer's voice note goes through Sarvam, the guardrails, a Geniffy briefing, Gemini and agronomy.json, and comes back as a voice note and a shop card. Each farmer has their own Geniffy space. A village worker's view opens only the spaces of farmers in the same village who agreed.](docs/architecture.png)](docs/architecture.png)
+
+Drawn by [docs/architecture.py](docs/architecture.py). The same in text, with the files that do each part (`bot.py` is in `src/app/`, `memory.py` in
+`src/memory/`, the rest in `src/server/`):
 
 ```
  farmer (Telegram)                                  extension worker (Telegram)
@@ -84,6 +89,46 @@ Tests: [tests/test_minimal.py](tests/test_minimal.py).
          Sarvam: speech to text and text to speech, for farmers and for alerts
 ```
 
+## Project structure
+
+```
+chashir-khata/
+├── README.md
+├── DEMO.md                     the 3-minute demo script
+├── BRIEF.md                    the buildathon brief
+├── bot.py                      starts the bot, the same as python -m src.app.bot
+├── requirements.txt
+├── pytest.ini
+├── .env.example                copy to .env and fill in the keys
+├── src/
+│   ├── memory/
+│   │   └── memory.py           the only code that talks to Geniffy
+│   ├── app/
+│   │   └── bot.py              the Telegram bot: handlers, commands, buttons, sending
+│   └── server/
+│       ├── advisor.py          Gemini's JSON, checked; the answer in all its forms
+│       ├── guard.py            no spray too soon, none near harvest
+│       ├── guardrails.py       rules for everything that comes in and goes out
+│       ├── photo.py            leaf photos
+│       ├── speech.py           Sarvam speech to text and text to speech
+│       ├── storm.py            storm plans, the plot that flooded first
+│       ├── village.py          what a village worker sees, and the alerts
+│       ├── mandi.py            mandi prices
+│       ├── state.py            local SQLite: consent, profile, villages
+│       ├── agronomy.json       products, doses, waiting days, safety
+│       ├── banned_pesticides.json
+│       ├── storm_playbook.json
+│       └── mandi_prices.json   simulated sample data
+├── scripts/
+│   └── seed_demo.py            a demo village with three made-up farmers
+├── docs/
+│   ├── architecture.png
+│   └── architecture.py         draws it
+└── tests/                      offline tests, and live ones that use the real APIs
+```
+
+The bot also makes `state.sqlite3` in the project folder. It and `.env` are never committed.
+
 ## How one turn works
 
 ```
@@ -94,7 +139,7 @@ voice note (OGG/Opus) -> ffmpeg -> Sarvam speech to text (or typed Bengali)
   -> Geniffy saves the farmer's words (never the bot's reply)
 ```
 
-A photo is shrunk to a small JPEG without its location data and shown to Gemini twice ([photo.py](photo.py)):
+A photo is shrunk to a small JPEG without its location data and shown to Gemini twice ([photo.py](src/server/photo.py)):
 
 | What the two looks say | What the bot does |
 |---|---|
@@ -102,22 +147,22 @@ A photo is shrunk to a small JPEG without its location data and shown to Gemini 
 | Same disease, but not both sure | says what it might be and asks the farmer to confirm first |
 | Unsure, different diseases, or not paddy | no spray advice; asks for a closer daylight photo or a description |
 
-Before a spray goes out, or when the farmer asks whether to spray, [guard.py](guard.py) has the last word. It reads the
+Before a spray goes out, or when the farmer asks whether to spray, [guard.py](src/server/guard.py) has the last word. It reads the
 farmer's own sentences about sprays and harvest from Geniffy, works out the dates in code ("yesterday", "three days ago",
-"12 September"), and compares them with [agronomy.json](agronomy.json). Too soon gives "you sprayed (medicine) on (date), do
+"12 September"), and compares them with [agronomy.json](src/server/agronomy.json). Too soon gives "you sprayed (medicine) on (date), do
 not spray again before (next date)" in the voice note, without a dose. Gemini's dates can only add a refusal. If
 it is unclear which plot was sprayed, the spray counts for every plot; if memory cannot be read, no spray is advised.
 
 The photo is never stored. Geniffy gets only "farmer sent a photo of (plot)" and the farmer's caption, not the diagnosis.
 
-A storm or heavy rain in the farmer's words takes a different path ([storm.py](storm.py)). The briefing is asked for past
+A storm or heavy rain in the farmer's words takes a different path ([storm.py](src/server/storm.py)). The briefing is asked for past
 floods and all plots. Gemini points at the memory lines and may reword the steps; code checks both, adds any plot Gemini
-left out, puts the plot that the farmer's own sentences say flooded or lies low first, and picks the steps from [storm_playbook.json](storm_playbook.json). No spray is ever advised in
+left out, puts the plot that the farmer's own sentences say flooded or lies low first, and picks the steps from [storm_playbook.json](src/server/storm_playbook.json). No spray is ever advised in
 that answer. The farmer's own storm reports are saved like everything else they say.
 
 ## Villages and tenant isolation
 
-A tenant is one village or farmer group (FPO). [state.py](state.py) keeps `tenants(id, name, join_code)`,
+A tenant is one village or farmer group (FPO). [state.py](src/server/state.py) keeps `tenants(id, name, join_code)`,
 `workers(telegram_id, tenant_id)`, and each farmer's `tenant_id` and `share_with_worker`.
 
 - **Two separate consents.** The first is for the diary. `/join <code>` only links the farmer to the village, then asks in Bengali
@@ -157,7 +202,7 @@ Limits:
 
 ## Guardrails
 
-Everything a farmer sends and everything they get passes through [guardrails.py](guardrails.py). The tests are in
+Everything a farmer sends and everything they get passes through [guardrails.py](src/server/guardrails.py). The tests are in
 [tests/test_guardrails.py](tests/test_guardrails.py) unless another file is named.
 
 | Rule | Where | Test |
@@ -174,8 +219,8 @@ Everything a farmer sends and everything they get passes through [guardrails.py]
 | **Output** | | |
 | Gemini's JSON is checked against its schema | `validate` | `test_json_that_does_not_fit_the_schema_is_refused` |
 | No chemical name or amount in Gemini's words; code adds them from `agronomy.json` | `check_model_text` | `test_the_model_may_not_name_...`, [test_advisor.py](tests/test_advisor.py) |
-| No banned pesticide, in Gemini's words, in a reply, or in `agronomy.json` | `banned`, [banned_pesticides.json](banned_pesticides.json) | `test_every_banned_name_is_found_...`, `test_the_bot_does_not_start_with_a_banned_product` |
-| No second spray too soon, none near harvest | [guard.py](guard.py) | [test_guard.py](tests/test_guard.py) |
+| No banned pesticide, in Gemini's words, in a reply, or in `agronomy.json` | `banned`, [banned_pesticides.json](src/server/banned_pesticides.json) | `test_every_banned_name_is_found_...`, `test_the_bot_does_not_start_with_a_banned_product` |
+| No second spray too soon, none near harvest | [guard.py](src/server/guard.py) | [test_guard.py](tests/test_guard.py) |
 | Voice note at most 150 characters, name and apology included | `voice` | `test_the_whole_voice_note_is_at_most_150_characters_...` |
 | Second voice note at most 350 characters, with the dose and safety always in it | `fit`, `Answer.details` | `test_the_second_voice_note_never_drops_the_dose_or_the_safety` in [test_minimal.py](tests/test_minimal.py) |
 | The voice note says the right day | `says_day` | `test_the_first_voice_note_says_the_right_day_...` in [test_minimal.py](tests/test_minimal.py) |
@@ -206,24 +251,24 @@ What they do not cover:
 
 ## Where Geniffy is used
 
-All Geniffy code is in [memory.py](memory.py). Each farmer has their own space, `user_<telegram_user_id>`.
+All Geniffy code is in [src/memory/memory.py](src/memory/memory.py). Each farmer has their own space, `user_<telegram_user_id>`.
 
 | Function | Geniffy call | Used when |
 |---|---|---|
 | `space_for` | `client.space()` | every call, so farmers never mix |
-| `recall` | `briefing(cue=...)` | before every answer, in [bot.py](bot.py) `heard` |
+| `recall` | `briefing(cue=...)` | before every answer, in [bot.py](src/app/bot.py) `heard` |
 | `remember` | `memories.add(messages=..., said_at=...)` | after every answer, the farmer's words only |
 | `correct` | `search()` then `memories.correct()` | the farmer's crop, plot or season changed; the new words are also saved with their date |
 | `correct_name` | `search()`, `memories.get()`, then `memories.correct()` | the farmer says their name is different |
-| `said_about` | `search()`, then `memories.get()` for the farmer's own sentence | before any spray advice, in [guard.py](guard.py) |
+| `said_about` | `search()`, then `memories.get()` for the farmer's own sentence | before any spray advice, in [guard.py](src/server/guard.py) |
 | `everything_said` | `memories.iter()`, then `memories.get()` | `/village` and `/alert`, one sharing farmer at a time |
 | `context` | `context()` | `/memory` |
 | `forget` | `forget_space()` | `/forget`, after a confirmation |
 
-The briefing goes into the prompt inside `<memory>` tags, as notes and not instructions: [advisor.py](advisor.py) `_prompt`.
+The briefing goes into the prompt inside `<memory>` tags, as notes and not instructions: [advisor.py](src/server/advisor.py) `_prompt`.
 Geniffy errors are logged with their X-Request-ID.
 
-[state.py](state.py) keeps one small row per farmer in a local SQLite file: name, consent, demo date, when they were last
+[state.py](src/server/state.py) keeps one small row per farmer in a local SQLite file: name, consent, demo date, when they were last
 here, whether they chose `/lite`, their plots, their village and whether they share, when their next step is due, and the
 last storm alert. Geniffy is the memory: advice never uses a size or crop from this file. `/forget` erases both. The same
 file holds the villages and their workers.
@@ -236,8 +281,10 @@ Needs Python 3.11+ and ffmpeg.
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env      # then fill in the four keys
-.venv/bin/python bot.py
+.venv/bin/python -m src.app.bot
 ```
+
+Run it from the project folder. `.venv/bin/python bot.py` does the same.
 
 It uses long polling, so it needs no public URL. Run only one copy at a time.
 
@@ -254,7 +301,7 @@ For extension workers: `/village` their farmers who share · `/alert cyclone <te
 ## Safety
 
 - Nothing is processed or stored before the farmer agrees. Use synthetic farmers only.
-- Gemini cannot write a dose. It picks an entry in [agronomy.json](agronomy.json) and code adds the product, dose and
+- Gemini cannot write a dose. It picks an entry in [agronomy.json](src/server/agronomy.json) and code adds the product, dose and
   safety. Answers that name a chemical or an amount are refused, and so is a spray too soon after the last one or too close to harvest.
 - For two medicines the interval is 10 days. For the brown spot medicine **no source gives an interval**, so the bot
   gives no next date and sends the farmer to the agriculture office for 60 days after a spray. That 60 is this project's own rule.
@@ -284,6 +331,7 @@ For extension workers: `/village` their farmers who share · `/alert cyclone <te
 .venv/bin/pytest -s              # also the real APIs, with synthetic farmers that are erased afterwards
 ```
 
+[tests/test_structure.py](tests/test_structure.py) checks that both start commands work, that only `src/memory/` uses Geniffy, and that every link here leads somewhere.
 [tests/test_memory.py](tests/test_memory.py) is the brief's test: write, wait, find it in the briefing, erase.
 [tests/test_journey.py](tests/test_journey.py) runs the ten-day story.
 [tests/test_storm_live.py](tests/test_storm_live.py) checks that the plot that flooded before is named first.

@@ -14,9 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dotenv import load_dotenv
 
-import guardrails
-import memory
-import state
+from src.memory import memory
+from src.server import guardrails, state
 
 VILLAGE, CODE = "গোসাবা কৃষক সংঘ", "GOSABA"
 DAY = date(2026, 9, 5)

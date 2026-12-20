@@ -1,6 +1,7 @@
 """Offline: villages. Above all, what a worker must never see, read or message."""
 import asyncio
 import json
+import re
 import sqlite3
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -10,14 +11,9 @@ import pytest
 from geniffy import GeniffyError
 from telegram.error import Forbidden, TimedOut
 
-import advisor
-import bot
-import guardrails
-import mandi
-import state
-import storm
-import village
-from memory import Said
+from src.app import bot
+from src.server import advisor, guardrails, mandi, state, storm, village
+from src.memory.memory import Said
 from test_bot import message, texts, fresh_locks  # noqa: F401
 
 DAY = date(2026, 9, 20)
@@ -160,7 +156,7 @@ def test_all_access_goes_through_one_query():
     from pathlib import Path
     code = Path(bot.__file__).read_text("utf-8")
     assert code.count("memory.everything_said") == 1 and code.count("state.shared_farmers(") == 1
-    assert "state" not in [line.split()[-1] for line in Path(village.__file__).read_text("utf-8").splitlines() if line.startswith(("import", "from"))]
+    assert not any(re.search(r"\bstate\b", line) for line in Path(village.__file__).read_text("utf-8").splitlines() if line.startswith(("import", "from")))
 
 
 # ---- Joining and the separate consent ----
@@ -417,7 +413,7 @@ def test_each_answer_notes_when_the_next_step_is_due_but_not_its_wording(two_vil
 def test_the_seed_writes_each_farmer_to_their_own_space_and_only_touches_made_up_ones(monkeypatch):
     import importlib.util
     from pathlib import Path
-    spec = importlib.util.spec_from_file_location("seed_demo", Path(bot.__file__).with_name("scripts") / "seed_demo.py")
+    spec = importlib.util.spec_from_file_location("seed_demo", Path(bot.__file__).parents[2] / "scripts" / "seed_demo.py")
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
     spaces, erased = {}, []

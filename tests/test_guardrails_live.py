@@ -4,10 +4,8 @@ from datetime import date
 
 import pytest
 
-import advisor
-import guardrails
-import memory
-import speech
+from src.memory import memory
+from src.server import advisor, guardrails, speech
 
 pytestmark = pytest.mark.live
 DAY = date(2026, 9, 10)

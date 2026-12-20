@@ -6,11 +6,10 @@ from types import SimpleNamespace
 import pytest
 from geniffy import GeniffyError
 
-import advisor
-import bot
-import guard
-import memory
-from memory import Said
+from src.app import bot
+from src.memory import memory
+from src.server import advisor, guard
+from src.memory.memory import Said
 from test_bot import USER, message, press, send, texts, world, fresh_locks, tap  # noqa: F401
 
 DAY = date(2026, 9, 23)

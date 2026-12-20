@@ -6,7 +6,7 @@ from datetime import date
 import httpx
 import pytest
 
-import advisor
+from src.server import advisor
 
 TODAY = date(2026, 12, 11)
 LITE, BACKUP = "gemini-3.5-flash-lite", "gemini-3.6-flash"

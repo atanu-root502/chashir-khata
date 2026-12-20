@@ -4,9 +4,8 @@ from datetime import date
 
 import pytest
 
-import advisor
-import guard
-import memory
+from src.memory import memory
+from src.server import advisor, guard
 
 pytestmark = pytest.mark.live
 NAMES = ("নদীর ধারের জমি", "রাস্তার পাশের জমি")

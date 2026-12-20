@@ -6,9 +6,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-import advisor
-import guardrails
-import speech
+from src.server import advisor, guardrails, speech
 
 log = logging.getLogger("photo")
 

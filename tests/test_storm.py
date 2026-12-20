@@ -5,12 +5,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import advisor
-import bot
-import storm
-import village
+from src.app import bot
+from src.server import advisor, storm, village
 from geniffy import GeniffyError
-from memory import Said
+from src.memory.memory import Said
 from test_bot import USER, message, press, send, texts, world, fresh_locks, tap  # noqa: F401
 
 DAY = date(2026, 9, 20)
