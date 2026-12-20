@@ -32,7 +32,7 @@ def world(monkeypatch, tmp_path):
     answer = advisor.Answer("ক্ষেত দেখুন।", "আবার দেখুন", DAY)
     monkeypatch.setattr(bot.advisor, "read_name", read_name)
     monkeypatch.setattr(bot.advisor, "advise", AsyncMock(return_value=answer))
-    monkeypatch.setattr(bot.advisor, "in_bengali", AsyncMock(return_value="• ধান"))
+    monkeypatch.setattr(bot.advisor, "in_bengali", AsyncMock(return_value=advisor.Diary(["ধান"], "ধান।")))
     monkeypatch.setattr(bot.speech, "speak", AsyncMock(return_value=b"OggS"))
     monkeypatch.setattr(bot.speech, "transcribe", AsyncMock(return_value="আমার নাম সুশীল বিশ্বাস"))
     monkeypatch.setattr(bot.memory, "recall", lambda *_: "notes")
@@ -71,7 +71,7 @@ def test_the_name_is_saved_as_a_farmer_fact_and_greeted(world, by_voice):
     voice = SimpleNamespace(duration=2, get_file=AsyncMock(return_value=file)) if by_voice else None
     reply = send(None if by_voice else "সুশীল বিশ্বাস", voice=voice)
     assert spoken() == bot.NAME_HEARD.format("সুশীল বিশ্বাস")
-    assert reply == f"ধন্যবাদ, সুশীল বিশ্বাস!\n\n👉 পরের কাজ: আজ, ১ ডিসেম্বর, {bot.TELL_ME}"
+    assert reply == f"👉 {bot.TELL_ME.rstrip('।')} — আজ, ১ ডিসেম্বর"
     assert world.calls == [("remember", "আমার নাম সুশীল বিশ্বাস।", DAY)] and state.profile(USER)["name"] == "সুশীল বিশ্বাস"
     bot.advisor.advise.assert_not_awaited()
 
@@ -79,9 +79,12 @@ def test_the_name_is_saved_as_a_farmer_fact_and_greeted(world, by_voice):
 def test_a_known_name_is_used_and_never_asked_again(world):
     agree()
     send("সুশীল বিশ্বাস")
-    assert send(FARM).startswith("সুশীল বিশ্বাস, ") and spoken().startswith("সুশীল বিশ্বাস, ")
+    assert send(FARM).startswith("👉 ") and spoken().startswith("সুশীল বিশ্বাস, ")
     assert world.reads == 1  # an ordinary message costs no extra request
-    assert send("/memory", bot.show_memory).startswith("📒 সুশীল বিশ্বাস, ")
+    assert send("/memory", bot.show_memory).startswith("👉 ") and spoken().startswith("সুশীল বিশ্বাস, খাতায় আছে")
+    state.set_lite(USER, True)
+    assert send(FARM).startswith("সুশীল বিশ্বাস, ") and send("/memory", bot.show_memory).startswith("📒 সুশীল বিশ্বাস, ")
+    state.set_lite(USER, False)
     assert send("/start", bot.start).startswith("নমস্কার সুশীল বিশ্বাস!")
     assert agree() == bot.NAME_HEARD.format("সুশীল বিশ্বাস")
     assert "নাম: সুশীল বিশ্বাস" in send("/profile", bot.show_profile)
@@ -99,7 +102,7 @@ def test_a_name_with_a_farm_question_gets_both(world):
     agree()
     world.heard = advisor.NameHeard("সুশীল বিশ্বাস", more=True)
     words = f"আমি সুশীল বিশ্বাস, {FARM}"
-    assert send(words).startswith("সুশীল বিশ্বাস, ")
+    assert send(words).startswith("👉 ") and spoken().startswith("সুশীল বিশ্বাস, ")
     assert world.calls == [("remember", "আমার নাম সুশীল বিশ্বাস।", DAY), ("remember", words, DAY)]
 
 
@@ -108,7 +111,7 @@ def test_a_changed_name_corrects_geniffy_and_the_profile(world):
     send("সুশীল বিশ্বাস")
     world.calls.clear()
     world.heard = advisor.NameHeard("সুশীল কুমার বিশ্বাস")
-    assert send("আমার নাম আসলে সুশীল কুমার বিশ্বাস").startswith(bot.NAME_CHANGED.format("সুশীল কুমার বিশ্বাস"))
+    assert send("আমার নাম আসলে সুশীল কুমার বিশ্বাস").startswith("👉 ")
     assert spoken() == bot.NAME_CHANGED.format("সুশীল কুমার বিশ্বাস")
     assert world.calls == [("correct", "সুশীল বিশ্বাস", "সুশীল কুমার বিশ্বাস", DAY), ("remember", "আমার নাম সুশীল কুমার বিশ্বাস।", DAY)]
     assert state.profile(USER)["name"] == "সুশীল কুমার বিশ্বাস"

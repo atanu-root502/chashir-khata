@@ -170,11 +170,17 @@ def plan(found: list[Plot], wording: dict | None, today: date, memory_ok: bool =
     first = found[0].name if found else "নিচু জমি"
     warning = STEPS["delay"]["say_bn"]  # always heard, so a long first sentence gives way to the playbook's own
     spoken = said["drain"]
-    if len(f"{spoken} {warning} {advisor.DETAILS}") > advisor.MAX_SPOKEN:
-        spoken = _worded(STEPS["drain"], "", found, found)
+    spoken = f"আজই {spoken}" if spoken.startswith("আগে ") else f"আজই করুন, {spoken}"
+    if len(f"{spoken} {warning}") > advisor.MAX_SPOKEN - guard.ROOM_FOR_NAME:
+        spoken = f"আজই {_worded(STEPS['drain'], '', found, found)}"
+    risk = found[0].risk if found else None
+    # To be heard, the steps are always in the playbook's own short wording.
+    heard = [(0, _worded(s, "", (near if s["use_when"] == "near_harvest" else found) if s["names_plots"] else [], found))
+             for s in BOOK["steps"] if s["id"] in said]
+    more = [(0, NO_MEMORY if not memory_ok else ""), (2, advisor.QUOTE), heard[0], (3, f"তারপর একই কাজ: {others}।" if others else ""), *heard[1:], (1, NO_FORECAST)]
     return advisor.Answer(INTRO if memory_ok else f"{INTRO} {NO_MEMORY}", f"{first}: {STEPS['drain']['do_bn']}", today,
-                          speak=f"{spoken} {warning}", plan=["\n".join(lines), NO_FORECAST],
-                          flooded=found[0].risk if found else None)
+                          speak=f"{spoken} {warning}", whole=True, more=more, plan=["\n".join(lines), NO_FORECAST],
+                          flooded=risk)
 
 
 def _worded(step: dict, said: str, where: list[Plot], known: list[Plot]) -> str:

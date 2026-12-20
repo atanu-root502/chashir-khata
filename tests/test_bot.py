@@ -51,6 +51,18 @@ def texts(m):
     return [c.args[0] for c in m.reply_text.await_args_list]
 
 
+def tap(m, user=USER):
+    """Tap the button under the last reply. Returns what is then said aloud, or "" when no new audio was made."""
+    [[button]] = m.reply_text.await_args.kwargs["reply_markup"].inline_keyboard
+    assert button.text == bot.LISTEN
+    before = bot.speech.speak.await_count
+    tap.message = message(minutes_old=60)
+    query = SimpleNamespace(data=button.callback_data, message=tap.message, answer=AsyncMock())
+    asyncio.run(bot.tell_more(SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=user)), None))
+    query.answer.assert_awaited_once()
+    return bot.speech.speak.await_args.args[0] if bot.speech.speak.await_count > before else ""
+
+
 def press(data, **errors):
     query = SimpleNamespace(data=data, message=message(minutes_old=60), **{
         name: AsyncMock(side_effect=errors.get(name)) for name in ("answer", "edit_message_text")})
@@ -62,6 +74,7 @@ def press(data, **errors):
 def fresh_locks(monkeypatch):
     bot.turn.clear()  # each asyncio.run has its own event loop
     bot.to_confirm.clear()
+    bot.kept.clear()
     monkeypatch.setattr(bot, "RETRY_WAIT", 0)
 
 
@@ -78,7 +91,7 @@ def test_turn_recalls_then_speaks_then_saves_only_the_farmers_words(world):
     m = send(message())
     assert world.calls == [("recall", USER, WORDS), ("remember", USER, WORDS, DAY)]
     m.reply_voice.assert_awaited_once()
-    m.reply_text.assert_awaited_once_with(world.answer.text(DAY))
+    assert texts(m) == [world.answer.line(DAY)] and tap(m).startswith(world.answer.advice)
 
 
 def test_a_change_corrects_the_old_fact_and_saves_the_dated_words(world):
@@ -170,7 +183,7 @@ def test_sarvam_listening_is_retried_once_then_the_farmer_is_told(world, underst
     offline = speech.SpeechOffline("ConnectTimeout")
     monkeypatch.setattr(bot.speech, "transcribe", AsyncMock(side_effect=[offline, WORDS]))
     m = voice_note()
-    assert texts(m) == [WAIT, world.answer.text(DAY)] and m.reply_voice.await_count == 1
+    assert texts(m) == [WAIT, world.answer.line(DAY)] and m.reply_voice.await_count == 1
     world.calls.clear()
     monkeypatch.setattr(bot.speech, "transcribe", AsyncMock(side_effect=offline))
     assert texts(voice_note()) == [WAIT, NETWORK]
@@ -182,7 +195,7 @@ def test_sarvam_speaking_is_retried_once_then_the_answer_comes_as_text(world, mo
     offline = speech.SpeechOffline("ReadTimeout")
     monkeypatch.setattr(bot.speech, "speak", AsyncMock(side_effect=[offline, b"OggS"]))
     m = send(message())
-    assert texts(m) == [WAIT, world.answer.text(DAY)] and m.reply_voice.await_count == 1
+    assert texts(m) == [WAIT, world.answer.line(DAY)] and m.reply_voice.await_count == 1
     monkeypatch.setattr(bot.speech, "speak", AsyncMock(side_effect=offline))
     assert texts(send(message())) == [WAIT, world.answer.text(DAY)]
     assert bot.speech.speak.await_count == 2
@@ -192,7 +205,7 @@ def test_sending_the_voice_note_is_retried_once_then_the_answer_comes_as_text(wo
     press("consent:yes")
     m = message()
     m.reply_voice.side_effect = [TimedOut(), None]
-    assert texts(send(m)) == [WAIT, world.answer.text(DAY)]
+    assert texts(send(m)) == [WAIT, world.answer.line(DAY)]
     m = message()
     m.reply_voice.side_effect = NetworkError("lost")
     assert texts(send(m)) == [WAIT, world.answer.text(DAY)] and m.reply_voice.await_count == 2
@@ -257,7 +270,7 @@ def test_slow_steps_bring_one_wait_message_and_are_not_cut_off(world, monkeypatc
     monkeypatch.setattr(bot.speech, "speak", speak)
     monkeypatch.setattr(bot.advisor, "advise", advise)
     m = send(message())
-    assert texts(m) == [WAIT] * waits + [world.answer.text(DAY)]
+    assert texts(m) == [WAIT] * waits + [world.answer.line(DAY)]
     m.reply_voice.assert_awaited_once()
 
 

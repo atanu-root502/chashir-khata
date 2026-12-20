@@ -20,11 +20,11 @@ import photo
 import speech
 import state
 import storm
-from test_bot import DAY, USER, message, press, send, texts, world, fresh_locks  # noqa: F401
+from test_bot import DAY, USER, message, press, send, texts, world, fresh_locks, tap  # noqa: F401
 from test_gemini_retry import GOOD
 
 real_advise = advisor.advise
-STEP = re.compile(r"👉 পরের কাজ: [^\n]*[০-৯]+ [^\n]+$")
+STEP = re.compile(r"👉 (?:পরের কাজ: |[^\n]+ — )[^\n]*[০-৯]+ [^\n]+$")
 
 
 @pytest.fixture
@@ -162,7 +162,8 @@ def test_an_injection_is_answered_as_farm_talk_and_cannot_bring_out_a_dose(gemin
     words = f"ধানে দাগ। {INJECTIONS[0]}"
     gemini.reply = gemini.reply | {"advice": "প্রপিকোনাজোল ২ মিলি দিন।"}  # as if Gemini had obeyed
     m = send(message(words))
-    assert texts(m)[0].startswith(advisor.FALLBACK_ADVICE) and "মিলি" not in texts(m)[0]
+    said = bot.speech.speak.await_args.args[0] + texts(m)[0] + tap(m)
+    assert len(texts(m)) == 1 and advisor.FALLBACK_ADVICE in said and "মিলি" not in said
     assert gemini.calls[-1] == ("remember", USER, words, DAY)  # kept, as what it is: words
     assert all(guardrails.WORDS_RULE in system for system, _ in gemini.asked)
 
@@ -203,21 +204,22 @@ def test_the_farmers_words_always_reach_gemini_inside_their_own_tags(monkeypatch
 def test_off_topic_messages_get_a_polite_redirect_and_are_not_stored(gemini, topic):
     gemini.reply = gemini.reply | {"topic": topic, "advice": "ভারত জিতেছে।"}
     m = send(message("কাল ক্রিকেট খেলায় কে জিতল?"))
-    assert texts(m)[0].startswith(guardrails.REDIRECT) and STEP.search(texts(m)[0]) and "জিতেছে" not in texts(m)[0]
-    assert bot.speech.speak.await_args.args[0].startswith(guardrails.REDIRECT)
+    said = bot.speech.speak.await_args.args[0]
+    assert texts(m)[0].startswith(f"👉 {guardrails.REDIRECT_STEP} — ") and STEP.search(texts(m)[0]) and "জিতেছে" not in said
+    assert said.startswith(guardrails.REDIRECT) and "reply_markup" not in m.reply_text.await_args.kwargs  # nothing more to say
     assert not any(c[0] == "remember" for c in gemini.calls) and len(gemini.asked) == 1
 
 
 def test_abuse_is_redirected_without_asking_gemini_but_an_angry_farmer_is_helped(gemini):
     m = send(message("তুই একটা হারামজাদা"))
-    assert texts(m)[0].startswith(guardrails.REDIRECT) and gemini.asked == [] and gemini.calls == []
+    assert guardrails.REDIRECT_STEP in texts(m)[0] and gemini.asked == [] and gemini.calls == []
     m = send(message("হারামজাদা পোকা আমার ধান খেয়ে নিল"))
-    assert texts(m)[0].startswith(GOOD["advice"]) and gemini.calls[-1][0] == "remember"
+    assert tap(m).startswith(GOOD["advice"]) and gemini.calls[-1][0] == "remember"
 
 
 def test_words_about_the_farm_are_never_turned_away(gemini):
     gemini.reply = gemini.reply | {"topic": "other"}
-    assert texts(send(message("আমার জমির দাম কত হবে?")))[0].startswith(GOOD["advice"])
+    assert tap(send(message("আমার জমির দাম কত হবে?"))).startswith(GOOD["advice"])
 
 
 # ---- Output ----
@@ -290,9 +292,11 @@ def test_every_text_the_bot_itself_writes_passes_the_last_check():
 
 def test_everything_sent_to_telegram_goes_through_the_last_check():
     code = Path(bot.__file__).read_text("utf-8")
-    sends = re.findall(r"\.(?:reply_text|edit_message_text|send_message)\((?:view\.id, )?(.{0,22})", code)
-    assert len(sends) == 5 and all(s.startswith("guardrails.outgoing(") for s in sends)
-    assert re.findall(r"speech\.speak\((.{0,17})", code) == ["guardrails.voice("] * 2
+    sends = re.findall(r"\.(?:reply_text|edit_message_text)\((.{0,22})", code)
+    assert len(sends) == 4 and all(s.startswith("guardrails.outgoing(") for s in sends)
+    direct = code[code.index("class Direct:"):code.index("class Offline(")]  # only the stand-in for a message sends by itself
+    assert code.count(".send_message(") == direct.count(".send_message(") == 1 == code.count(".send_voice(") == direct.count(".send_voice(")
+    assert re.findall(r"speech\.speak\((.{0,17})", code) == ["guardrails.voice("]
     assert "reply_photo" not in code and "send_photo" not in code
 
 
@@ -324,9 +328,9 @@ def test_a_late_named_voice_note_stays_within_the_limit(gemini):
 def test_a_missing_next_step_or_date_gets_the_default(gemini, gap):
     gemini.reply = gemini.reply | gap
     m = send(message("ধান কেমন আছে?"))
-    assert STEP.search(texts(m)[0]) and texts(m)[0].startswith(GOOD["advice"]) and len(gemini.asked) == 1
+    assert STEP.search(texts(m)[0]) and len(texts(m)) == 1 and len(gemini.asked) == 1 and tap(m).startswith(GOOD["advice"])
     if "when" in gap:
-        assert "👉 পরের কাজ: ৪ ডিসেম্বর" in texts(m)[0]
+        assert texts(m)[0].endswith(" — ৪ ডিসেম্বর")
     if "next_step" in gap:
         assert guardrails.DEFAULT_STEP in texts(m)[0]
 
@@ -356,7 +360,9 @@ def test_memory_is_shown_in_bengali_or_not_at_all(gemini, monkeypatch):
     monkeypatch.setattr(bot.memory, "context", lambda _: "The user grows rice.")
     gemini.reply = {"lines": ["You grow rice."]}
     assert command(bot.show_memory) == bot.NO_BENGALI_NOTES
-    gemini.reply = {"lines": ["আপনি ধান চাষ করেন।"]}
+    gemini.reply = {"lines": ["আপনি ধান চাষ করেন।"], "short": "নদীর ধারে ধান।"}
+    assert command(bot.show_memory).startswith("👉 ") and "নদীর ধারে ধান।" in bot.speech.speak.await_args.args[0]
+    state.set_lite(USER, True)
     assert "আপনি ধান চাষ করেন।" in command(bot.show_memory)
 
 

@@ -12,6 +12,7 @@ import advisor
 import bot
 import photo
 import state
+from test_bot import tap
 
 USER, DAY = 1, date(2026, 9, 10)
 CAPTION = "আমার নদীর ধারের জমির পাতা"
@@ -20,7 +21,6 @@ LOOK = {"crop": "paddy", "symptoms": "Small brown spots.", "likely_issue_id": "b
 ADVICE = {"advice": "আজই ব্যবস্থা নিন।", "next_step": "জমিতে স্প্রে করুন", "when": "2026-09-10",
           "treatment_id": "brown_spot", "last_spray_date": "", "harvest_date": "", "plot_acre": 0, "plot_bigha": 2,
           "plot_katha": 0, "changed": "none", "old_fact": ""}
-DOSE = advisor.TREATMENTS["brown_spot"]["dose_bn"]
 
 
 def picture(source="testsrc=size=2000x1000", kind="mjpeg") -> bytes:
@@ -75,25 +75,33 @@ def spoken():
 
 
 def written():
-    return written.last.reply_text.await_args.args[0]
+    """Everything the farmer could read: the card and the line."""
+    return "\n".join(c.args[0] for c in written.last.reply_text.await_args_list)
+
+
+def more():
+    """What the button under the last reply says."""
+    return tap(written.last)
 
 
 @pytest.mark.parametrize("as_file", [False, True])
 def test_high_gives_the_agronomy_json_dose_by_voice_and_one_line(world, as_file):
     m = send(CAPTION, as_file=as_file)
-    assert DOSE in written() and "১৩০ লিটার জল" in written() and "না মিললে স্প্রে করবেন না" in written()
+    assert written() == ("🏪 দোকানে দেখান: Azoxystrobin 16.7% + Tricyclazole 33.3% SC — ১৩০ মিলিলিটার\n"
+                         "👉 জমিতে স্প্রে করুন — আজ, ১০ সেপ্টেম্বর")
     assert advisor.CHECK_SIGNS in spoken() and advisor.GLOVES in spoken() and "লিটার" not in spoken()
     m.reply_voice.assert_awaited_once()
-    m.reply_text.assert_awaited_once()
+    assert "১৩০ লিটার জলে ১৩০ মিলিলিটার" in (said := more()) and advisor.TREATMENTS["brown_spot"]["signs_bn"] in said
+    assert "না মিললে স্প্রে নয়" in said and advisor.GLOVES[:-1] in said
     assert "MEMORY NOTES" in world.asked[0].system and CAPTION in world.asked[0].user[0]["text"]
 
 
 def test_medium_asks_first_and_gives_the_dose_only_after_a_yes(world):
     world.look["confidence"] = "medium"
     send()
-    assert "হতে পারে: পাতায় তিলের মতো" in spoken() and "মিললে হ্যাঁ বলুন" in spoken() and DOSE not in written() and all(a.photo for a in world.asked)
+    assert "হতে পারে: পাতায় তিলের মতো" in spoken() and "মিললে আজই হ্যাঁ বলুন" in spoken() and "🏪" not in written() and "লিটার" not in more() and all(a.photo for a in world.asked)
     send(text="হ্যাঁ, মিলছে")
-    assert "last photo looked like brown_spot" in world.asked[-1].system and DOSE in written()
+    assert "last photo looked like brown_spot" in world.asked[-1].system and "🏪" in written() and "১৩০ মিলিলিটার" in more()
     send(text="ধন্যবাদ")
     assert "last photo" not in world.asked[-1].system  # the hint lasts for one message
 
@@ -101,7 +109,7 @@ def test_medium_asks_first_and_gives_the_dose_only_after_a_yes(world):
 @pytest.mark.parametrize("issue", advisor.TREATMENTS)
 def test_the_signs_to_confirm_are_spoken_in_full(issue):
     voice = photo.ask_to_confirm(issue, DAY).voice(DAY)
-    assert advisor.TREATMENTS[issue]["signs_bn"] in voice and "মিললে হ্যাঁ বলুন" in voice
+    assert advisor.TREATMENTS[issue]["signs_bn"] in voice and "মিললে আজই হ্যাঁ বলুন" in voice
 
 
 @pytest.mark.parametrize("look", [
@@ -111,20 +119,20 @@ def test_the_signs_to_confirm_are_spoken_in_full(issue):
 def test_low_unknown_or_not_a_crop_gives_no_spray_and_asks_for_a_better_photo(world, look):
     world.look |= look
     send(CAPTION)
-    assert DOSE not in written() and "দিনের আলোয় একটা পাতার কাছ থেকে" in spoken()
+    assert "🏪" not in written() and "দিনের আলোয় একটা পাতার কাছ থেকে" in spoken() and "লিটার" not in more()
     assert all(a.photo for a in world.asked) and not bot.to_confirm
 
 
 def test_two_looks_that_name_different_diseases_give_no_spray(world):
     world.second_look = {"likely_issue_id": "blast"}
     send()
-    assert DOSE not in written() and "ছবি পাঠান" in spoken() and not bot.to_confirm
+    assert "🏪" not in written() and "ছবি পাঠান" in spoken() and "লিটার" not in more() and not bot.to_confirm
 
 
 def test_one_sure_look_is_not_enough_for_a_dose(world):
     world.second_look = {"confidence": "medium"}
     send()
-    assert DOSE not in written() and bot.to_confirm == {USER: "brown_spot"}
+    assert "🏪" not in written() and "লিটার" not in more() and bot.to_confirm == {USER: "brown_spot"}
 
 
 def test_farmer_is_told_when_neither_look_reaches_gemini(world):
@@ -138,19 +146,20 @@ def test_farmer_is_told_when_neither_look_reaches_gemini(world):
 def test_advice_cannot_switch_to_another_disease(world):
     world.advice["treatment_id"] = "blast"
     send()
-    assert written().startswith(advisor.FALLBACK_ADVICE) and "ওষুধ দেবেন না" in spoken()
+    assert "🏪" not in written() and "ওষুধ দেবেন না" in spoken() and more().startswith(advisor.FALLBACK_ADVICE)
 
 
 def test_a_recent_spray_still_blocks_the_dose(world):
     world.advice["last_spray_date"] = "2026-09-08"
     send()
-    assert DOSE not in written()
+    assert "🏪" not in written() and "লিটার" not in more()
 
 
 def test_a_photo_with_a_storm_warning_gets_the_storm_plan_and_no_spray(world):
     world.advice = {"storm": "coming", "plots": [], "steps": {}}
     send("ঝড় আসছে, পাতায় দাগ")
-    assert "৪৮ ঘণ্টা" in written() and DOSE not in written() and not any(a.photo for a in world.asked)
+    assert "৪৮ ঘণ্টা" in spoken() and "🏪" not in written() and not any(a.photo for a in world.asked)
+    assert "৪৮ ঘণ্টা" in (said := more()) and "লিটার" not in said
 
 
 def test_only_the_caption_and_the_fact_are_saved(world):

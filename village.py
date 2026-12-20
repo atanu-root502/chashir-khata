@@ -152,9 +152,12 @@ def storm_alert(v: View, village: str, text: str, today: date) -> advisor.Answer
     """The playbook, starting with this farmer's own flood-prone plot. The worker's words are quoted, not followed."""
     answer = storm.plan(v.plots, None, today, v.read)
     answer.advice = f"⛈️ {village} থেকে ঝড়ের সতর্কবার্তা: “{text}”\n\n{answer.advice}"
-    room = advisor.MAX_SPOKEN - len(advisor.DETAILS) - 1  # the 48-hour warning comes last and must never be cut off
+    room = advisor.MAX_SPOKEN - guard.ROOM_FOR_NAME  # the 48-hour warning comes last and must never be cut off
     heard = (f"ঝড়ের সতর্কতা, {answer.speak}", answer.speak, f"ঝড়ের সতর্কতা। {storm.STEPS['delay']['say_bn']}")
     answer.speak = next(s for s in heard if len(s) <= room)
+    # The farmer's own past flood comes before the note on forecasts. The storage step has no source, so it gives way first.
+    ranks = {advisor.QUOTE: 1, storm.NO_FORECAST: 2, storm.STEPS["storage"]["do_bn"]: 4}
+    answer.more = [(0, f"গ্রামের কৃষিকর্মী বলছেন: “{text}”"), *((ranks.get(part, rank), part) for rank, part in answer.more)]
     return answer
 
 

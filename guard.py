@@ -16,6 +16,7 @@ from memory import Said
 TOPICS = ("sprays and medicines the farmer has put on a plot", "when the farmer will harvest or cut the paddy")
 RELEVANT = r"spray|medicine|fungicide|pesticide|chemical|applied|harvest|cut|reap"  # facts worth a closer look
 
+ROOM_FOR_NAME = advisor.MAX_NAME + 2
 EXPERT_STEP = "কৃষি দপ্তরের কর্মীকে ক্ষেতটা দেখান"
 LOOK_STEP = "ক্ষেত আবার দেখুন, রোগ থাকলে আমাকে জানান"
 NO_INTERVAL = "এই ওষুধ কত দিন পরে আবার দেওয়া যায়, সেই তথ্য আমার কাছে নেই।"
@@ -228,7 +229,7 @@ def check(answer: advisor.Answer, words: str, notes: str, said: Sequence[Said], 
     extra += [WHICH_PLOT] * bool(last and len(known) > 1 and not (last.plots and here))
     wait = bool(until and not near)
     return replace(answer, treatment=None, held=None, from_photo=False, advice=" ".join(x for x in (recent, late, *extra) if x),
-                   speak=late or recent, next_step=LOOK_STEP if wait else EXPERT_STEP, when=until if wait else today + timedelta(days=1),
+                   speak=_with_office(late or recent, wait), whole=True, more=[], next_step=LOOK_STEP if wait else EXPERT_STEP, when=until if wait else today + timedelta(days=1),
                    sprayed=advisor.Record(last.said, "", words=last.words) if last and last.words and last.said < today else None)
 
 
@@ -261,7 +262,14 @@ def _near_harvest(harvest: date, days_before: int, today: date) -> str:
             "স্প্রে করা যায় না, তাই এখন ওষুধ দেবেন না।")
 
 
+def _with_office(refusal: str, wait: bool = False) -> str:
+    """The refusal, and what to do tomorrow where there is room. With wait, it already names the day to look again."""
+    longer = f"{refusal} {advisor.ASK_OFFICE}"
+    return refusal if wait or len(longer) > advisor.MAX_SPOKEN - ROOM_FOR_NAME else longer
+
+
 def no_dose(answer: advisor.Answer, today: date, why: str = MEMORY_DOWN) -> advisor.Answer:
     """No spray advice, because the farmer's past sprays could not be checked."""
-    return replace(answer, treatment=None, held=None, from_photo=False, advice=why, speak=why, next_step=EXPERT_STEP,
+    return replace(answer, treatment=None, held=None, from_photo=False, advice=why, speak=_with_office(why), whole=True, more=[],
+                   next_step=EXPERT_STEP,
                    when=today + timedelta(days=1), sprayed=None)

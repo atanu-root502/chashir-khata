@@ -71,6 +71,11 @@ def told(w):
     return {c.args[0]: c.args[1] for c in w.sent.await_args_list}
 
 
+def heard(farmer):
+    """The last reply to this farmer in all its forms: spoken, line, more (behind the button) and full (for /lite)."""
+    return [k.reply for k in bot.kept.values() if k.user == farmer][-1]
+
+
 def press(data, user):
     query = SimpleNamespace(data=data, message=message(), answer=AsyncMock(), edit_message_text=AsyncMock())
     asyncio.run(bot.pressed(SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=user)), None))
@@ -106,7 +111,8 @@ def test_spaces_are_read_one_by_one_and_never_mixed(two_villages):
     assert "আইলায়" in blocks[NAMES[1]] and "আইলায়" not in blocks[NAMES[2]]
     assert "প্রপিকোনাজোল" in blocks[NAMES[2]] and "প্রপিকোনাজোল" not in blocks[NAMES[1]]
     run(two_villages, bot.send_alert, args=["cyclone", "ঝড়", "আসছে"])
-    assert RIVER in told(two_villages)[1] and "আইলায়" in told(two_villages)[1] and "আইলায়" not in told(two_villages)[2]
+    assert RIVER in told(two_villages)[1] and RIVER not in told(two_villages)[2]
+    assert "আইলায়" in heard(1).more and "আইলায়" not in heard(2).more + heard(2).full
 
 
 @pytest.mark.parametrize("handler, args", [(bot.show_village, []), (bot.send_alert, ["cyclone", "ঝড়", "আসছে"]), (bot.send_alert, ["mandi"])])
@@ -290,7 +296,11 @@ def test_an_empty_village_says_so(two_villages):
 
 def test_the_storm_alert_starts_with_the_farmers_own_flooded_plot(two_villages):
     report = run(two_villages, bot.send_alert, args="cyclone কাল বিকেলে ঝড় আসতে পারে".split())
-    text, spoken = told(two_villages)[1], bot.speech.speak.await_args_list[0].args[0]
+    text, spoken = heard(1).full, bot.speech.speak.await_args_list[0].args[0]
+    assert told(two_villages)[1] == f"👉 {RIVER}: {storm.STEPS['drain']['do_bn'].rstrip('।')} — আজ, ২০ সেপ্টেম্বর"
+    more = heard(1).more
+    assert "গ্রামের কৃষিকর্মী বলছেন: “কাল বিকেলে ঝড় আসতে পারে”" in more and "আইলায়" in more and len(more) <= 350
+    assert all(storm.STEPS[step]["do_bn"] in more for step in ("drain", "harvest", "delay"))
     assert "ক গ্রাম থেকে ঝড়ের সতর্কবার্তা: “কাল বিকেলে ঝড় আসতে পারে”" in text
     assert text.index(f"আগে {RIVER}") < text.index(ROAD) and all(s["do_bn"] in text for s in storm.BOOK["steps"])
     assert text.rstrip().split("\n\n")[-1].startswith("👉 পরের কাজ: আজ, ২০ সেপ্টেম্বর") and "আইলায়" in text
@@ -302,7 +312,7 @@ def test_the_storm_alert_starts_with_the_farmers_own_flooded_plot(two_villages):
 def test_the_48_hour_warning_is_always_heard(plot):
     view = village.View(1, "বর্ষা বিশ্বাস", [storm.Plot(plot, None, None)] if plot else [])
     heard = guardrails.voice(village.storm_alert(view, "ক গ্রাম", "ঝড়", DAY).voice(DAY), view.name)
-    assert storm.STEPS["delay"]["say_bn"] in heard and "সতর্কতা" in heard and len(heard) <= 150
+    assert storm.STEPS["delay"]["say_bn"] in heard and "সতর্কতা" in heard and heard.startswith(view.name) and len(heard) <= 150
 
 
 @pytest.mark.parametrize("text", ["আজ প্রপিকোনাজোল দিন", "এন্ডোসালফান দিন", "“এন্ডোসালফান” দিন", "দুই মিলি দিন", "storm is coming", "ঝড় " * 80, "তোরা হারামজাদা", "\u200b"])
@@ -334,18 +344,20 @@ def test_no_spray_is_advised_for_two_days_after_a_storm_alert(two_villages, monk
 def test_made_up_farmers_are_never_messaged_and_the_worker_sees_a_sample(two_villages):
     state.set_consent(-5, True)
     state.set_name(-5, "মায়া মণ্ডল")
+    state.add_plots(-5, [{"name": n, "size": 1, "unit": "bigha", "crop": ""} for n in (ROAD, RIVER)])
     state.join(-5, two_villages.a)
     state.set_share(-5, two_villages.a, True)
     SPACES[-5] = SPACES[1]
     text = run(two_villages, bot.send_alert, args=["cyclone", "ঝড়", "আসছে"])
     del SPACES[-5]
     assert -5 not in told(two_villages) and "🧪 বানানো চাষি, তাই পাঠানো হয়নি: মায়া মণ্ডল" in text and "🧪 মায়া মণ্ডল পেতেন:" in text
+    assert "🔊 মায়া মণ্ডল, ঝড়ের সতর্কতা" in text and f"👉 {RIVER}" in text and "আইলায়" in text
     assert bot.speech.speak.await_count == 2  # no speech is made for nobody
 
 
 def test_alerts_respect_lite_and_survive_a_blocked_bot_or_bad_network(two_villages):
     state.set_lite(1, True)
-    two_villages.sent.side_effect = lambda who, text: (_ for _ in ()).throw(Forbidden("blocked")) if who == 2 else None
+    two_villages.sent.side_effect = lambda who, text, **_: (_ for _ in ()).throw(Forbidden("blocked")) if who == 2 else None
     report = run(two_villages, bot.send_alert, args=["cyclone", "ঝড়", "আসছে"])
     assert [c.args[0] for c in two_villages.voice.await_args_list] == [2]
     assert f"✅ পাঠানো হয়েছে: {NAMES[1]}" in report and f"⚠️ পাঠানো গেল না: {NAMES[2]}" in report
@@ -363,7 +375,8 @@ def test_every_price_text_says_it_is_a_sample(two_villages):
     assert mandi.SAMPLE in run(two_villages, bot.show_mandi, 1) and run(two_villages, bot.show_mandi, 77) == bot.ASK_CONSENT
     assert mandi.SAMPLE in run(two_villages, bot.show_mandi, WORKER)
     run(two_villages, bot.send_alert, args=["mandi"])
-    assert all(mandi.SAMPLE in text for text in told(two_villages).values())
+    assert len(told(two_villages)) == 2 and all("নমুনা দাম, আসল নয়" in text for text in told(two_villages).values())
+    assert all(mandi.SPOKEN_SAMPLE in heard(f).more and mandi.SAMPLE in heard(f).full for f in (1, 2))
     assert all("নমুনা দাম, আসল নয়" in c.args[0] and len(c.args[0]) <= 150 for c in bot.speech.speak.await_args_list)
 
 
@@ -379,8 +392,9 @@ def test_only_moves_of_more_than_5_percent_count(monkeypatch, now, moved):
 
 def test_a_mandi_alert_is_only_about_the_farmers_own_crop(two_villages, monkeypatch):
     run(two_villages, bot.send_alert, args=["mandi"])
-    assert "• ধান, ক্যানিং" in told(two_villages)[1] and "আলু" not in told(two_villages)[1]
-    assert "• আলু, বর্ধমান" in told(two_villages)[2] and "ধান" not in told(two_villages)[2]
+    for farmer, own, other in ((1, "ধান, ক্যানিং", "আলু"), (2, "আলু, বর্ধমান", "ধান")):
+        for form in (heard(farmer).more, heard(farmer).full):
+            assert own in form and other not in form
     two_villages.sent.reset_mock()
     prices(monkeypatch, 1000, 1010)
     assert run(two_villages, bot.send_alert, args=["mandi"]) == bot.NO_BIG_MOVE and told(two_villages) == {}

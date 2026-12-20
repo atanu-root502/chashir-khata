@@ -30,8 +30,8 @@ def _pattern(pattern: str) -> re.Pattern:
 MAX_TEXT = 500  # characters
 MAX_VOICE = speech.MAX_SECONDS  # 30 seconds
 
-MAX_ALERT = 200  # characters a worker may add to an alert
-ALERT_REFUSED = ("সতর্কবার্তাটা পাঠাইনি। বাংলায়, ২০০ অক্ষরের মধ্যে লিখুন। ওষুধের নাম, মাত্রা বা খারাপ কথা রাখা যাবে না।")
+MAX_ALERT = 100  # characters a worker may add to an alert, so that farmers can hear all of it
+ALERT_REFUSED = ("সতর্কবার্তাটা পাঠাইনি। বাংলায়, ১০০ অক্ষরের মধ্যে লিখুন। ওষুধের নাম, মাত্রা বা খারাপ কথা রাখা যাবে না।")
 
 TEXT_TOO_LONG = "লেখাটা খুব বড়। ৫০০ অক্ষরের মধ্যে ছোট করে লিখুন।"
 REDIRECT = "মাফ করবেন, আমি শুধু চাষবাসের ব্যাপারে সাহায্য করতে পারি।"
@@ -167,7 +167,8 @@ _BANNED = _pattern("|".join([*(rf"(?<![a-z]){re.escape(n)}(?![a-z])" for n in _L
                              *map(re.escape, _LIST["bengali"])]))
 
 MAX_SPOKEN = 150  # characters, about 12 to 15 seconds
-DETAILS = "বিস্তারিত লেখায় দিলাম।"
+MAX_MORE = 350  # characters in the second voice note, the one behind the button
+DETAILS = "বিস্তারিত শুনতে বোতাম টিপুন।"
 NEXT = "👉 পরের কাজ:"
 DEFAULT_STEP = "ক্ষেতটা আবার দেখুন, নতুন কিছু দেখলে আমাকে জানান"
 SPRAY_STEP = "ক্ষেতে স্প্রে করুন"
@@ -235,41 +236,55 @@ def fill_next_step(raw: dict, today: date) -> dict:
     return raw | added
 
 
-_DATED_STEP = re.compile(rf"{NEXT}[^\n]*[০-৯]+ [^\n]+$")
+_DATED_STEP = re.compile(rf"(?:{NEXT}[^\n]*|👉 [^\n]+ — [^\n]*)[০-৯]+ [^\n]+$")
 
 
 def ends_with_step(text: str, default: str) -> str:
     """The reply, ending with one dated next step. default is the app's own, used when there is none."""
-    if _DATED_STEP.search(text.rstrip()) and text.count(NEXT) == 1:
+    if _DATED_STEP.search(text.rstrip()) and text.count("👉") == 1:
         return text
     log.warning("a reply had no dated next step, default added")
-    return "\n\n".join([*(line for line in text.rstrip().split("\n\n") if not line.startswith(NEXT)), f"{NEXT} {default}"])
+    return "\n\n".join([*(line for line in text.rstrip().split("\n\n") if not line.startswith("👉")), f"{NEXT} {default}"])
 
 
-def voice(body: str, name: str = "", apology: str = "") -> str:
-    """What is spoken, never over MAX_SPOKEN. The closing words, then the name, then the apology give way first."""
+def voice(body: str, name: str = "", apology: str = "", limit: int = MAX_SPOKEN, diary: bool = False) -> str:
+    """What is spoken, never over limit. The closing words, then the name, then the apology give way first."""
     short = body.removesuffix(DETAILS).strip()
     for sorry, who, said in ((apology, name, body), (apology, name, short), (apology, "", short), ("", "", short)):
         text = (f"{sorry}। " if sorry else "") + (f"{who}, " if who else "") + said
-        if len(text) <= MAX_SPOKEN and said:
-            return outgoing(text)
+        if len(text) <= limit and said:
+            return outgoing(text, diary)
     sentences = re.findall(r"[^।?!]+[।?!]?", short)
     kept = ""
     for s in sentences:
-        if len(kept + s) > MAX_SPOKEN:
+        if len(kept + s) > limit:
             break
         kept += s
-    return outgoing(kept.strip() or DETAILS)
+    return outgoing(kept.strip() or DETAILS, diary)
 
 
-def outgoing(text: str, diary: bool = False) -> str:
+def fit(parts: list[tuple[int, str]], limit: int = MAX_MORE) -> str:
+    """The parts in their order. Every part with rank 0 stays; the others are added by rank while there is room."""
+    parts = [(rank, text.strip()) for rank, text in parts if text.strip()]
+    kept = {i for i, (rank, _) in enumerate(parts) if rank == 0}
+
+    def joined(chosen: set[int]) -> str:
+        return " ".join(text for i, (_, text) in enumerate(parts) if i in chosen)
+    for i in sorted(range(len(parts)), key=lambda i: parts[i][0]):
+        if len(joined(kept | {i})) <= limit:
+            kept.add(i)
+    return joined(kept)
+
+
+def outgoing(text: str, diary: bool = False, label: str = "") -> str:
     """The last check on everything a farmer is sent: visible characters, Bengali, no banned pesticide, not too long.
 
     The farmer's own words, quoted or on /memory (diary), may name anything: they are a record and not advice.
+    label is a product name from agronomy.json, which is in English because the packet is.
     """
     text = "".join(c for c in text if c == "\n" or c in "\u200c\u200d" or unicodedata.category(c)[0] != "C")
     own = re.sub(r"“[^”]*”|/[a-z]+", "", text)
-    if not is_bengali(own) or (banned(own) and not diary):
+    if not is_bengali(own.replace(label, "") if label else own) or (banned(own) and not diary):
         log.error("a reply broke an output rule and was replaced")
         return CANNOT_SAY
     return text[:MAX_REPLY]

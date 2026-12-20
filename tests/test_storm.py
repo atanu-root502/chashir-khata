@@ -8,7 +8,7 @@ import pytest
 import advisor
 import bot
 import storm
-from test_bot import USER, message, press, send, texts, world, fresh_locks  # noqa: F401
+from test_bot import USER, message, press, send, texts, world, fresh_locks, tap  # noqa: F401
 
 DAY = date(2026, 9, 20)
 NEWS = "ঝড়ের খবর শুনেছি"
@@ -49,7 +49,7 @@ def test_the_plot_that_flooded_before_comes_first_in_voice_and_text(monkeypatch)
     answer = prepare(monkeypatch, RAW)  # Gemini listed the road plot first
     answer.flooded.words = WORDS
     voice, text = answer.voice(DAY), answer.text(DAY)
-    assert voice.startswith(RIVER) and "৪৮ ঘণ্টা" in voice and ROAD not in voice and len(voice) <= advisor.MAX_SPOKEN
+    assert voice.startswith(f"আজই করুন, {RIVER}") and "৪৮ ঘণ্টা" in voice and ROAD not in voice and len(voice) <= advisor.MAX_SPOKEN
     assert 0 < text.index(RIVER) < text.index(ROAD)
     assert f"📒 আপনার খাতায়, ১০ সেপ্টেম্বর: “{WORDS}”" in text
     assert f"১. {WORDING['drain']} তারপর একই কাজ: {ROAD}।" in text
@@ -95,7 +95,7 @@ def test_harvest_names_a_plot_only_when_it_is_nearly_due(monkeypatch):
                                     {"name": "প্রপিকোনাজোল জমি"}])
 def test_a_plot_that_is_not_in_memory_is_dropped(monkeypatch, change):
     answer = prepare(monkeypatch, RAW | {"plots": [RIVER_PLOT | change, ROAD_PLOT]})
-    assert answer.voice(DAY).startswith(f"আগে {ROAD}") and answer.flooded is None
+    assert answer.voice(DAY).startswith(f"আজই আগে {ROAD}") and answer.flooded is None
 
 
 def test_plots_gemini_left_out_are_added_and_a_flooded_one_still_goes_first(monkeypatch):
@@ -103,7 +103,7 @@ def test_plots_gemini_left_out_are_added_and_a_flooded_one_still_goes_first(monk
     assert f"তারপর একই কাজ: {ROAD}।" in answer.text(DAY)  # once, and nothing for a name that says nothing
     notes = f'{NOTES}\n- The user: "[2026-09-10] {WORDS}"'
     answer = prepare(monkeypatch, RAW | {"plots": [ROAD_PLOT]}, notes=notes, plot_names=(ROAD, RIVER))
-    assert answer.voice(DAY).startswith(f"আগে {RIVER}" if WORDING["drain"] not in answer.voice(DAY) else RIVER)
+    assert answer.voice(DAY).startswith((f"আজই আগে {RIVER}", f"আজই করুন, {RIVER}"))
     assert answer.flooded.words == WORDS
     assert ROAD not in prepare(monkeypatch, RAW, memory_ok=False, plot_names=(ROAD, RIVER)).text(DAY)
 
@@ -111,13 +111,13 @@ def test_plots_gemini_left_out_are_added_and_a_flooded_one_still_goes_first(monk
 @pytest.mark.parametrize("risk", ["The user has 2 bigha of land on the riverbank.", "The riverbank sank in 2019.", ""])
 def test_a_flood_must_be_in_memory(monkeypatch, risk):
     answer = prepare(monkeypatch, RAW | {"plots": [ROAD_PLOT, RIVER_PLOT | {"risk_line": risk}]})
-    assert answer.flooded is None and answer.voice(DAY).startswith(f"আগে {ROAD}")
+    assert answer.flooded is None and answer.voice(DAY).startswith(f"আজই আগে {ROAD}")
 
 
 def test_a_low_plot_named_only_now_counts(monkeypatch):
     words = f"সাইক্লোন আসছে, আমার {RIVER} খুব নিচু"
     raw = RAW | {"plots": [RIVER_PLOT | {"line": words, "risk_line": words}]}
-    assert prepare(monkeypatch, raw, words, "Nothing is known.").voice(DAY).startswith(RIVER)
+    assert prepare(monkeypatch, raw, words, "Nothing is known.").voice(DAY).startswith(f"আজই করুন, {RIVER}")
     raw["plots"].append(ROAD_PLOT)  # memory was not read, so this one has nothing behind it
     answer = prepare(monkeypatch, raw, words, NOTES, memory_ok=False)
     assert answer.advice.endswith(storm.NO_MEMORY) and RIVER in answer.text(DAY) and ROAD not in answer.text(DAY)
@@ -125,7 +125,7 @@ def test_a_low_plot_named_only_now_counts(monkeypatch):
 
 def test_unusable_replies_still_give_the_playbook_but_no_invented_plot(monkeypatch):
     answer = prepare(monkeypatch, {"storm": "maybe"})
-    assert answer.voice(DAY).startswith(storm.STEPS["drain"]["do_bn"]) and answer.next_step.startswith("নিচু জমি")
+    assert answer.voice(DAY).startswith(f"আজই করুন, {storm.STEPS['drain']['do_bn']}") and answer.next_step.startswith("নিচু জমি")
     for broken in ({"storm": "coming"}, {"storm": "coming", "plots": ["x", {}], "steps": "x"}):
         assert all(s["do_bn"] in prepare(monkeypatch, broken).text(DAY) for s in storm.BOOK["steps"])
     with pytest.raises(advisor.GeminiOffline):
@@ -155,9 +155,11 @@ def test_a_whole_storm_turn(world, monkeypatch):  # noqa: F811
     bot.state.set_today(USER, DAY)
     m = send(message(NEWS))
     assert "flood" in world.calls[0][1] and NEWS in world.calls[0][1]
-    assert texts(m)[0].index(WORDS) < texts(m)[0].index(ROAD)
+    assert texts(m) == [f"👉 {RIVER}: {storm.STEPS['drain']['do_bn'].rstrip('।')} — আজ, ২০ সেপ্টেম্বর"]
     assert world.calls[-1] == ("remember", USER, NEWS, DAY)
     bot.advisor.advise.assert_not_awaited()
+    said = tap(m)
+    assert WORDS in said and storm.NO_FORECAST in said and all(s["do_bn"] in said for s in storm.BOOK["steps"]) and len(said) <= 350
 
 
 @pytest.mark.parametrize("report", ["নদীর ধারের জমিতে জল ঢুকেছিল", WORDS, "গত মাসে ঝড়ে নদীর ধারের জমির ক্ষতি হয়েছে"])

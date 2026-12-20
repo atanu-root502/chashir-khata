@@ -71,12 +71,12 @@ SPRAY = {"treatment_id": "blast", "next_step": "ক্ষেতে স্প্�
 CODE_LINE = "ঝলসা রোগ মনে হচ্ছে, আজ, ১১ ডিসেম্বর স্প্রে করুন।"
 
 
-def test_voice_is_the_short_version_and_the_dose_is_only_in_the_text():
+def test_voice_is_the_short_version_and_the_dose_is_not_in_it():
     answer = advisor.check(GOOD | SPRAY | {"speak": "ঝলসা রোগ হয়েছে। আজই স্প্রে করুন।", "plot_bigha": 2}, TODAY)
-    assert answer.voice(TODAY) == "ঝলসা রোগ হয়েছে। আজই স্প্রে করুন। দস্তানা-মুখোশ পরুন। বিস্তারিত লেখায় দিলাম।"
+    assert answer.voice(TODAY) == "ঝলসা রোগ হয়েছে। আজই স্প্রে করুন। দস্তানা-মুখোশ পরুন। বিস্তারিত শুনতে বোতাম টিপুন।"
     assert "৫২ গ্রাম" in answer.text(TODAY)
     answer = advisor.check(GOOD | {"speak": "দাগ কমছে. তিন দিন পরে দেখুন. বিস্তারিত লেখায় দিলাম"}, TODAY)
-    assert answer.voice(TODAY) == "দাগ কমছে। তিন দিন পরে দেখুন। বিস্তারিত লেখায় দিলাম।"  # said once, no gloves
+    assert answer.voice(TODAY) == "দাগ কমছে। তিন দিন পরে দেখুন। বিস্তারিত শুনতে বোতাম টিপুন।"  # said once, no gloves
 
 
 @pytest.mark.parametrize("speak", [
@@ -91,8 +91,8 @@ def test_a_spoken_spray_always_names_its_disease_the_day_and_gloves(speak):
 
 def test_voice_never_says_spray_when_no_spray_is_advised():
     voice = advisor.check(GOOD | {"speak": "ঝলসা রোগ হয়েছে। আজই স্প্রে করুন।"}, TODAY).voice(TODAY)
-    assert voice == "১৪ ডিসেম্বর, ক্ষেত আবার দেখুন। বিস্তারিত লেখায় দিলাম।"
-    voice = advisor.check(GOOD | {"speak": "ধান সেরে উঠছে। এখন স্প্রে করবেন না।"}, TODAY).voice(TODAY)
+    assert voice == "১৪ ডিসেম্বর, ক্ষেত আবার দেখুন। বিস্তারিত শুনতে বোতাম টিপুন।"
+    voice = advisor.check(GOOD | {"speak": "ধান সেরে উঠছে। তিন দিন পরে দেখুন, স্প্রে করবেন না।"}, TODAY).voice(TODAY)
     assert "স্প্রে করবেন না" in voice
 
 

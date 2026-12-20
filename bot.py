@@ -2,8 +2,10 @@
 import asyncio
 import logging
 import os
-from collections import defaultdict
+import uuid
+from collections import OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from dotenv import load_dotenv
@@ -28,6 +30,8 @@ log = logging.getLogger("bot")
 KEYS = ("GENIFFY_API_KEY", "TELEGRAM_BOT_TOKEN", "SARVAM_API_KEY", "GEMINI_API_KEY")
 turn = defaultdict(asyncio.Lock)  # one thing at a time per farmer, so /forget can't race a save
 to_confirm: dict[int, str] = {}  # farmer -> agronomy.json id a photo hinted at, until their next message
+
+MAX_KEPT = 500  # replies whose details can still be heard; the oldest goes first
 
 SLOW = 8  # seconds a step may take before the farmer is asked to wait
 RETRY_WAIT = 2  # seconds before the second try of a Telegram or Sarvam call
@@ -59,7 +63,7 @@ FORGET_ASK = "আপনার সব কথা চিরকালের মত�
 FORGOTTEN = "সব মুছে দিয়েছি। আবার শুরু করতে /start লিখুন।"
 KEPT = "ঠিক আছে, কিছু মুছিনি।"
 LITE_ON = "📄 সাশ্রয়ী মোড চালু হলো। এখন থেকে শুধু লেখা পাঠাব, ভয়েস নয়। ভয়েস ফেরাতে আবার /lite লিখুন।"
-LITE_OFF = "🔊 সাশ্রয়ী মোড বন্ধ হলো। এখন থেকে ভয়েস আর লেখা দুটোই পাঠাব।"
+LITE_OFF = "🔊 সাশ্রয়ী মোড বন্ধ হলো। এখন থেকে ভয়েসে বলব, লেখা থাকবে শুধু এক লাইন।"
 JOIN_HOW = "গ্রামের কোড দিয়ে এভাবে লিখুন: /join কোড"
 NO_VILLAGE = "এই কোডের কোনো গ্রাম পেলাম না। কোডটা আবার মিলিয়ে নিন।"
 ASK_SHARE = ("🏡 আপনি {} এর সঙ্গে যুক্ত।\n\nএটা আলাদা অনুমতি: গ্রামের কৃষিকর্মী কি আপনার নাম, জমি, ফসল, শেষ স্প্রে, ক্ষতির কথা আর পরের কাজের "
@@ -73,12 +77,60 @@ NOBODY_SHARES = "🏡 {}: এখনও কোনো চাষি আপনাক
 ALERT_HOW = "চাষিদের ঝড়ের খবর বা বাজারদরের খবর পাঠাতে এভাবে লিখুন:\n/alert cyclone কাল বিকেলে ঝড় আসতে পারে\n/alert mandi"
 NO_BIG_MOVE = "কোনো দাম ৫ শতাংশের বেশি বদলায়নি, তাই কাউকে খবর পাঠাইনি। দাম দেখতে /mandi লিখুন।"
 STORM_HOLD = "ঝড়ের সতর্কতা আছে। ঝড় থামার ৪৮ ঘণ্টা পর পর্যন্ত স্প্রে করবেন না।"
+LISTEN = "🔊 বিস্তারিত শুনুন"
+OLD_DETAILS = "এই উত্তরটা পুরনো হয়ে গেছে। কী জানতে চান, আবার বলুন।"
+MORE_IN_LITE = "বাকিটা পড়তে সাশ্রয়ী মোড চালু করুন।"
+DUE = {"look": "ক্ষেতটা দেখে আমাকে জানান", "spray": "স্প্রের আগে আমাকে একবার জিজ্ঞেস করুন", "storm": "নিচু জমির নালা খুলে ঝড়ের প্রস্তুতি নিন"}
 NO_BENGALI_NOTES = "খাতা খুলেছি, কিন্তু এখন বাংলায় লিখে দিতে পারছি না। একটু পরে আবার /memory লিখুন।"
 
 
 def _buttons(yes: str, no: str, action: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton(yes, callback_data=f"{action}:yes"),
                                   InlineKeyboardButton(no, callback_data=f"{action}:no")]])
+
+
+@dataclass
+class Reply:
+    """One reply in all its forms. /lite gets full. Everyone else hears spoken, reads only line, and may tap for more."""
+    spoken: str
+    line: str
+    full: str
+    more: str = ""  # the second voice note, made only when the button is tapped
+    card: str = ""  # to show to the dealer
+    label: str = ""  # the product name on the card
+    diary: bool = False  # the farmer's own record, which may name any medicine
+
+
+def _reply(answer: advisor.Answer, name: str, today: date) -> Reply:
+    return Reply(answer.voice(today), answer.line(today), f"{name}, {answer.text(today)}" if name else answer.text(today),
+                 "" if answer.off_topic else answer.details(today), answer.card(today),
+                 answer.treatment["product"] if answer.treatment else "")
+
+
+@dataclass
+class Kept:
+    """What a button reads out. Only in this process and never on disk: replies are not stored."""
+    user: int
+    reply: Reply
+    day: date
+    voice: bytes | str = b""  # the audio, then Telegram's id for it once it has been sent
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+kept: OrderedDict[str, Kept] = OrderedDict()
+
+
+def _forget_details(user: int) -> None:
+    for token in [t for t, k in kept.items() if k.user == user]:
+        del kept[token]
+
+
+class Direct:
+    """Stands in for a message when the bot writes first, as with an alert."""
+
+    def __init__(self, bot, user: int) -> None:
+        self.reply_text = lambda text, **extra: bot.send_message(user, text, **extra)
+        self.reply_voice = lambda voice, **extra: bot.send_voice(user, voice, **extra)
 
 
 class Offline(Exception):
@@ -92,7 +144,8 @@ class Exchange:
     """
 
     def __init__(self, message, action: ChatAction = ChatAction.RECORD_VOICE, can_be_late: bool = True,
-                 lite: bool = False) -> None:
+                 lite: bool = False, asked: bool = True) -> None:
+        self.asked = asked  # False for an alert: they are not waiting, so network trouble is not their concern
         self.message, self.can_be_late, self.lite = message, can_be_late, lite  # lite: text only, no voice note
         self.action = ChatAction.TYPING if lite else action
         self.told = False
@@ -120,7 +173,7 @@ class Exchange:
 
     async def please_wait(self) -> None:
         """Ask the farmer to wait, once per message however many slow steps and retries there are."""
-        if self.told:
+        if self.told or not self.asked:
             return
         self.told = True
         try:
@@ -156,13 +209,36 @@ class Exchange:
     def with_apology(self, text: str) -> str:
         return f"{SORRY_LATE}। {text}" if self.apology() else text
 
-    async def say(self, text: str, diary: bool = False, **extra) -> None:
+    async def say(self, text: str, diary: bool = False, label: str = "", sorry: bool = True, **extra) -> bool:
+        """True once it has gone out. If not, the farmer is told about the network."""
+        text = self.with_apology(text) if sorry else text
         try:
-            await self.twice(lambda: self.message.reply_text(guardrails.outgoing(self.with_apology(text), diary), **extra))
+            await self.twice(lambda: self.message.reply_text(guardrails.outgoing(text, diary, label), **extra))
+            return True
         except Offline:
             await self.network_problem()
+            return False
+
+    async def speak(self, text: str, **limits) -> bytes | None:
+        """Text to speech, or None when it did not work."""
+        try:
+            return await self.twice(lambda: speech.speak(guardrails.voice(text, **limits)))
+        except (speech.SpeechError, Offline) as e:
+            log.error("speech failed: %s", e)
+            return None
+
+    async def play(self, voice: bytes | str) -> bytes | str | None:
+        """Send a voice note. Returns what to send next time, Telegram's id for it if known, or None if it did not go out."""
+        try:
+            sent = await self.twice(lambda: self.message.reply_voice(voice))
+            return sent.voice.file_id if sent and sent.voice else voice
+        except (Offline, TelegramError) as e:  # some people do not accept voice notes
+            log.error("voice note not sent: %s", type(e).__name__)
+            return None
 
     async def network_problem(self) -> None:
+        if not self.asked:
+            return
         try:
             await self.twice(lambda: self.message.reply_text(guardrails.outgoing(self.with_apology(NETWORK_PROBLEM))))
         except Offline:
@@ -203,6 +279,7 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             try:
                 await chat.step(asyncio.to_thread(memory.forget, user))
                 state.clear(user)
+                _forget_details(user)
                 to_confirm.pop(user, None)
                 reply = FORGOTTEN
             except GeniffyError:
@@ -220,9 +297,46 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         await chat.network_problem()
 
 
+async def tell_more(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    """The button under a reply. The second voice note is made on the first tap and sent again on the next ones."""
+    query, user = update.callback_query, update.effective_user.id
+    try:
+        await query.answer()
+    except TelegramError as e:
+        log.warning("could not answer the button press: %s", type(e).__name__)
+    async with Exchange(query.message, can_be_late=False) as chat:
+        found = kept.get(query.data.partition(":")[2])
+        if not guardrails.may_process(user):
+            await chat.say(ASK_CONSENT)
+        elif not found or found.user != user or (found.reply.label and _dose_expired(user, found.day)):
+            await chat.say(OLD_DETAILS)
+        else:
+            async with found.lock:  # two quick taps make the audio once
+                reply, made = found.reply, not found.voice
+                if made and not state.is_lite(user):
+                    found.voice = await chat.speak(reply.more, limit=guardrails.MAX_MORE, diary=reply.diary) or b""
+                    log.info("details size: voice %s", guardrails.size(found.voice))
+                sent = await chat.play(found.voice) if found.voice and not state.is_lite(user) else None
+                if sent:
+                    found.voice = sent
+                else:
+                    await chat.say(reply.full, diary=reply.diary)
+
+
+def _dose_expired(user: int, day: date) -> bool:
+    """A dose is only for the day it was given, and not once a storm is coming: the timing must be checked again."""
+    today = state.today(user)
+    return today != day or _storm_hold(user, today)
+
+
+def _storm_hold(user: int, today: date) -> bool:
+    warned = (state.profile(user) or {}).get("storm_alert")
+    return bool(warned) and 0 <= (today - date.fromisoformat(warned)).days <= village.STORM_HOLD_DAYS
+
+
 async def show_memory(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user.id
-    async with Exchange(update.message, ChatAction.TYPING) as chat:
+    async with Exchange(update.message, lite=state.is_lite(user)) as chat:
         if not guardrails.may_process(user):
             await chat.say(ASK_CONSENT)
             return
@@ -232,7 +346,31 @@ async def show_memory(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await chat.say(TRY_LATER)
             return
         shown = await chat.step(advisor.in_bengali(notes))
-        await chat.say(_named(user, f"আপনার খাতায় যা আছে:\n\n{shown}", "📒 ") if shown else NO_BENGALI_NOTES, diary=True)
+        if not shown:
+            await chat.say(NO_BENGALI_NOTES)
+            return
+        today, name = state.today(user), state.profile(user)["name"] or ""
+        line, full = _due_line(user, today), _named(user, f"আপনার খাতায় যা আছে:\n\n{shown.text()}", "📒 ")
+        await _send(chat, user, Reply(f"খাতায় আছে: {shown.short} {guardrails.DETAILS}", line, f"{full}\n\n{line}", _read_out(shown.lines),
+                                      diary=True), today, name)
+
+
+def _read_out(lines: list[str]) -> str:
+    """The diary for the second voice note: as many whole lines as fit, and a hint when there are more."""
+    said = [f"{line.rstrip('।')}।" for line in lines]
+    if len(" ".join(said)) <= guardrails.MAX_MORE:
+        return " ".join(said)
+    while said and len(" ".join([*said, MORE_IN_LITE])) > guardrails.MAX_MORE:
+        said.pop()
+    return " ".join([*said, MORE_IN_LITE])
+
+
+def _due_line(user: int, today: date) -> str:
+    """The farmer's next step and its date. Only the kind is stored, so the wording is the app's own."""
+    row = state.profile(user)
+    if row["next_due"] and row["next_kind"] in DUE:
+        return f"👉 {DUE[row['next_kind']]} — {advisor.bengali_day(max(today, date.fromisoformat(row['next_due'])), today)}"
+    return f"👉 {guardrails.DEFAULT_STEP} — {advisor.bengali_day(today + timedelta(days=guardrails.DEFAULT_DAYS), today)}"
 
 
 async def show_profile(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -374,7 +512,8 @@ async def send_alert(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     state.set_next(view.id, today, "storm")
         await chat.say(_alert_report(sent, failed_for, samples))
         for name, answer in samples:
-            await chat.say(f"🧪 {name} পেতেন:\n\n{name}, {answer.text(today)}")
+            spoken = guardrails.voice(answer.voice(today), name)
+            await chat.say(f"🧪 {name} পেতেন:\n\n🔊 {spoken}\n\n{answer.line(today)}\n\n{LISTEN}:\n{answer.details(today)}")
 
 
 def _alert_report(sent: list[str], failed_for: list[str], samples: list) -> str:
@@ -386,22 +525,12 @@ def _alert_report(sent: list[str], failed_for: list[str], samples: list) -> str:
 
 async def _push(bot, view: village.View, answer: advisor.Answer, today: date) -> bool:
     """Send one farmer an alert they did not ask for just now. True once the text has gone out."""
-    chat = Exchange(None, can_be_late=False, lite=state.is_lite(view.id))
-    chat.told = True  # they are not waiting for anything, so never ask them to wait
-    written, ogg = guardrails.ends_with_step(f"{view.name}, {answer.text(today)}", advisor.default_step(today)), b""
+    chat = Exchange(Direct(bot, view.id), can_be_late=False, lite=state.is_lite(view.id), asked=False)
     try:
-        if not chat.lite:
-            ogg = await chat.twice(lambda: speech.speak(guardrails.voice(answer.voice(today), view.name)))
-            await chat.twice(lambda: bot.send_voice(view.id, ogg))
-    except (speech.SpeechError, Offline, TelegramError) as e:
-        log.error("alert voice failed: %s", type(e).__name__)
-    try:
-        await chat.twice(lambda: bot.send_message(view.id, guardrails.outgoing(written)))
-    except (Offline, TelegramError) as e:  # such as a farmer who blocked the bot
-        log.error("alert text failed: %s", type(e).__name__)
+        return await _send(chat, view.id, _reply(answer, view.name, today), today, view.name)
+    except TelegramError as e:  # such as a farmer who blocked the bot
+        log.error("alert failed: %s", type(e).__name__)
         return False
-    log.info("alert size: voice %s, text %s", guardrails.size(ogg), guardrails.size(written))
-    return True
 
 
 async def set_date(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -543,8 +672,9 @@ async def _hear_name(chat: Exchange, user: int, words: str, known: str | None, t
         return False
     changed = known and known != heard.name
     written = NAME_CHANGED.format(heard.name) if changed else f"ধন্যবাদ, {heard.name}!"
-    step = f"{guardrails.NEXT} {advisor.bengali_day(today, today)}, {TELL_ME}"
-    await _speak_and_write(chat, (NAME_CHANGED if changed else NAME_HEARD).format(heard.name), f"{written}\n\n{step}", today)
+    day = advisor.bengali_day(today, today)
+    await _send(chat, user, Reply((NAME_CHANGED if changed else NAME_HEARD).format(heard.name), f"👉 {TELL_ME.rstrip('।')} — {day}",
+                                  f"{written}\n\n{guardrails.NEXT} {day}, {TELL_ME}"), today)
     return True
 
 
@@ -567,8 +697,8 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
             answer = await _guarded(chat, user, words, notes, answer, today)
             for record in (answer.sprayed, answer.flooded):
                 await _add_farmer_words(chat, user, record)
-            await _speak_and_write(chat, answer.voice(today), _named(user, answer.text(today)), today,
-                                   (state.profile(user) or {}).get("name") or "")
+            name = (state.profile(user) or {}).get("name") or ""
+            await _send(chat, user, _reply(answer, name, today), today, name)
         else:
             await chat.network_problem()
     finally:
@@ -580,8 +710,7 @@ async def _guarded(chat: Exchange, user: int, words: str, notes: str, answer: ad
                    today: date) -> advisor.Answer:
     """Every answer passes here. A spray goes out only after the farmer's own records show that the time is right."""
     spray = answer.treatment or answer.held
-    warned = (state.profile(user) or {}).get("storm_alert")
-    if spray and warned and 0 <= (today - date.fromisoformat(warned)).days <= village.STORM_HOLD_DAYS:
+    if spray and _storm_hold(user, today):
         return guard.no_dose(answer, today, STORM_HOLD)
     if answer.plan or not (spray or guard.asks_to_spray(words)):
         return answer
@@ -659,17 +788,29 @@ async def _words(chat: Exchange) -> str | None:
     return words
 
 
-async def _speak_and_write(chat: Exchange, spoken: str, written: str, today: date, name: str = "") -> None:
-    """Send a reply to the farmer: a voice note unless they chose /lite, then the text."""
-    written, ogg = guardrails.ends_with_step(written, advisor.default_step(today)), b""
-    if not chat.lite:
-        try:
-            ogg = await chat.twice(lambda: speech.speak(guardrails.voice(spoken, name, chat.apology())))
-            await chat.twice(lambda: chat.message.reply_voice(ogg))
-        except (speech.SpeechError, Offline) as e:
-            log.error("voice reply failed: %s", e)
-    log.info("reply size: voice %s, text %s", guardrails.size(ogg), guardrails.size(written))
-    await chat.say(written)  # it holds the dose, so it goes out even when the voice note could not
+async def _send(chat: Exchange, user: int, reply: Reply, today: date, name: str = "") -> bool:
+    """A short voice note, the dealer's card if there is a spray, and one line with the button for more.
+
+    Everything goes in writing instead for /lite, and when the voice note fails: one line alone would lose the advice.
+    """
+    default, voice = advisor.default_step(today), None
+    if not chat.lite and (ogg := await chat.speak(reply.spoken, name=name, apology=chat.apology(), diary=reply.diary)):
+        voice = ogg if await chat.play(ogg) else None
+    if not voice:
+        written, extra = reply.full, {}
+    else:
+        written, extra = reply.line, {}
+        if reply.more:
+            token = uuid.uuid4().hex[:12]
+            kept[token] = Kept(user, reply, today)
+            while len(kept) > MAX_KEPT:
+                kept.popitem(last=False)
+            extra["reply_markup"] = InlineKeyboardMarkup([[InlineKeyboardButton(LISTEN, callback_data=f"more:{token}")]])
+        if reply.card and not await chat.say(reply.card, label=reply.label, sorry=False):
+            return False
+    written = guardrails.ends_with_step(written, default)
+    log.info("reply size: voice %s, text %s", guardrails.size(voice or b""), guardrails.size(written))
+    return await chat.say(written, diary=reply.diary, **extra)
 
 
 async def _save(chat: Exchange, user: int, words: str, answer: advisor.Answer | None, today: date) -> None:
@@ -749,6 +890,7 @@ def main() -> None:
     for name, handler, _ in COMMANDS:
         app.add_handler(CommandHandler(name, handler, private))
     app.add_handler(CallbackQueryHandler(pressed, pattern=r"^(?:(?:consent|forget):(?:yes|no)|share:(?:yes|no):\d+)$"))
+    app.add_handler(CallbackQueryHandler(tell_more, pattern=r"^more:[0-9a-f]{12}$"))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE
                                    & (filters.VOICE | filters.TEXT & ~filters.COMMAND), heard))
     app.add_handler(MessageHandler(private & filters.UpdateType.MESSAGE

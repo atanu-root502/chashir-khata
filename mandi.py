@@ -11,7 +11,8 @@ BOOK = json.loads(Path(__file__).with_name("mandi_prices.json").read_text("utf-8
 CROPS = BOOK["crops"]
 ALERT_PERCENT = 5  # an alert goes out only when a price moved by more than this
 SAMPLE = "⚠️ নমুনা দাম, আসল নয়। এই দাম দেখে কেনাবেচা করবেন না।"
-STEP = "বেচার আগে মান্ডিতে ফোন করে আসল দাম জেনে নিন"
+SPOKEN_SAMPLE = "এগুলো নমুনা দাম, আসল নয়। এই দাম দেখে কেনাবেচা করবেন না।"
+STEP = "নমুনা দাম, আসল নয়: বেচার আগে মান্ডিতে ফোন করে আসল দাম জেনে নিন"
 
 
 @dataclass
@@ -53,6 +54,7 @@ def alert(moves: list[Move], village: str, today: date) -> advisor.Answer:
     """What a farmer gets. moves are only for crops they grow."""
     rows = [f"• {CROPS[m.crop]}, {m.mandi}: {advisor.bengali_number(m.previous)} থেকে {advisor.bengali_number(m.now)}, {m.change}" for m in moves]
     top = moves[0]
+    more = [(0, SPOKEN_SAMPLE), *((i, f"{row[2:].replace('%', ' শতাংশ')}।") for i, row in enumerate(rows))]
     return advisor.Answer(f"📊 {village}: আপনার ফসলের বাজারদর বদলেছে। দাম {BOOK['unit_bn']}।", STEP, today,
-                          speak=f"নমুনা দাম, আসল নয়: {top.mandi} মান্ডিতে {CROPS[top.crop]}, দাম {top.change.replace('%', ' শতাংশ')}।",
+                          speak=f"নমুনা দাম, আসল নয়: {top.mandi} মান্ডিতে {CROPS[top.crop]}, দাম {top.change.replace('%', ' শতাংশ')}। আজই আসল দাম জেনে নিন।", whole=True, more=more,
                           plan=["\n".join(rows), SAMPLE])

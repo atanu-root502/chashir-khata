@@ -45,8 +45,8 @@ def test_a_new_crop_is_noticed_and_corrected(farmer):
         memory.space_for(farmer).sources.wait(source.id)
 
     shown = asyncio.run(advisor.in_bengali(memory.context(farmer)))
-    print("\n/memory:\n" + (shown or "none"))
-    assert shown and "আলু" in shown
+    print("\n/memory:\n" + (f"{shown.short}\n{shown.text()}" if shown else "none"))
+    assert shown and "আলু" in shown.text()
 
 
 def test_voice_turn():

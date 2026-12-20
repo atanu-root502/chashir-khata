@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 
 import guardrails
-from guardrails import DETAILS, MAX_SPOKEN, BadAnswer
+from guardrails import DETAILS, MAX_MORE, MAX_SPOKEN, BadAnswer
 
 log = logging.getLogger("advisor")
 
@@ -106,9 +106,14 @@ class Answer:
     last_spray: date | None = None  # as Gemini read it; guard.py works out its own
     harvest: date | None = None
     plan: list[str] = field(default_factory=list)  # a storm plan's steps, for the text
+    whole: bool = False  # speak is the app's own wording, such as a refusal, so no sentence of it may be dropped
+    more: list[tuple[int, str]] = field(default_factory=list)  # for details(), see guardrails.fit
 
     def voice(self, today: date) -> str:
-        """What is spoken: the diagnosis, the next step and the safety reminder, at most MAX_SPOKEN characters."""
+        """The first voice note: the diagnosis, the next step, its day and the safety reminder, at most MAX_SPOKEN characters."""
+        if self.whole:
+            body = f"{self.speak} {DETAILS}"
+            return self.speak if self.off_topic or len(body) > MAX_SPOKEN else body
         reminders = [CHECK_SIGNS] * bool(self.treatment and self.from_photo) + [GLOVES] * bool(self.treatment) + [DETAILS]
         record = ""
         if self.sprayed and self.sprayed.medicine_bn and not self.treatment:  # with a new spray, it is only in the text
@@ -116,14 +121,51 @@ class Answer:
         room = MAX_SPOKEN - len(" ".join([record, *reminders])) - 1
         said, day = shorten(self.speak, room), bengali_day(self.when, today)
         if self.treatment:
-            if said != shorten(self.speak, MAX_SPOKEN * 10) or not _fits(said, self.treatment):
+            if (said != shorten(self.speak, MAX_SPOKEN * 10) or not _fits(said, self.treatment)
+                    or not says_day(said, self.when, today)):
                 said = f"{self.treatment['disease_bn']} মনে হচ্ছে, {day} স্প্রে করুন।"
-        elif not said or _SPRAY_NOW.search(said):
-            said = shorten(f"{day}, {self.next_step.rstrip('।')}।", room)
+        else:
+            step = f"{day}, {self.next_step.rstrip('।')}।"
+            if not said or _SPRAY_NOW.search(said):
+                said = shorten(step, room) or shorten(f"{day} ক্ষেতটা দেখুন।", room)
+            elif not says_day(said, self.when, today):  # then code says the day, and Gemini's own day is left out
+                now = next((s for s in re.findall(r"[^।?!]+[।?!]", said) if not _ANY_DAY.search(s)), "").strip()
+                said = next(s for s in (f"{now} {step}".strip(), step, f"{now} {day} ক্ষেতটা দেখুন।".strip(), f"{day} ক্ষেতটা দেখুন।", "")
+                            if len(s) <= room)
         return " ".join(x for x in (record, said, *reminders) if x)
 
+    def line(self, today: date) -> str:
+        """All there is to read: the next step and its date."""
+        return f"👉 {' '.join(self.next_step.split()).rstrip('।')} — {bengali_day(self.when, today)}"
+
+    def card(self, today: date) -> str:
+        """To show to the dealer, not to read: the name on the packet and how much to buy. Empty without a spray."""
+        if not (t := self.treatment):
+            return ""
+        amount = amounts(t, self.plot or {"acre": 1})[1]
+        return f"🏪 দোকানে দেখান: {t['product']} — {'' if self.plot else 'প্রতি একরে '}{bengali_number(amount)} {t['per_acre']['unit_bn']}"
+
+    def details(self, today: date) -> str:
+        """The second voice note, at most MAX_MORE characters. Product, dose, waiting days and safety are from agronomy.json."""
+        if t := self.treatment:
+            again = (f"{bengali_number(t['interval_days'])} দিনের আগে আবার নয়।" if t["interval_days"] else
+                     "আবার দেওয়ার আগে কৃষি দপ্তরে জিজ্ঞেস করুন।")
+            *safety, packet = t["safety_bn"].replace("দস্তানা আর মুখোশ", "দস্তানা-মুখোশ").rstrip("।").split(", ")
+            parts = [(0, f"{t['product_bn']}।"), (3, "প্যাকেটের নাম কার্ডের সঙ্গে মেলান।"), (0, _spoken_dose(t, self.plot)),
+                     (1, "" if self.plot else "জমিটা কত বিঘা বললে হিসেব করে দেব।"),
+                     (0, f"{again} ধান কাটার আগের {bengali_number(t['pre_harvest_days'])} দিনে নয়।"),
+                     (0, f"{', '.join(safety)}।"), (2, f"{packet.removeprefix('আর ')}।")]
+            if self.from_photo:  # which signs to check, or at least to check them; the safety never gives way to this
+                signs = (f"মিলিয়ে নিন: {t['signs_bn']} না মিললে স্প্রে নয়।", "আগে লক্ষণ মিলিয়ে নিন, না মিললে স্প্রে নয়।")
+                return next((said for s in signs if len(said := guardrails.fit([(0, s), *parts])) <= MAX_MORE), guardrails.fit(parts))
+            return guardrails.fit(parts)
+        about = self.sprayed or self.flooded
+        quote = f"{bengali_date(about.day)} বলেছেন: “{about.words}”" if about and about.words else ""
+        parts = self.more or [(0, self.advice), (1, QUOTE), (2, f"{bengali_day(self.when, today)}, {self.next_step.rstrip('।')}।")]
+        return guardrails.fit([(rank, quote if part == QUOTE else part) for rank, part in parts])
+
     def text(self, today: date) -> str:
-        """What is written: everything, with the dose and safety taken from agronomy.json."""
+        """Everything in writing, for /lite and for when speech fails. The dose and safety are from agronomy.json."""
         lines = [self.advice]
         if (s := self.sprayed) and (s.medicine_bn or s.words):
             lines.append(f"📒 আপনার খাতায়, {bengali_day(s.day, today)}: "
@@ -142,6 +184,7 @@ class Answer:
         return guardrails.ends_with_step("\n\n".join(lines), default_step(today))
 
 
+QUOTE = "<quote>"  # where details() puts the farmer's own earlier sentence, which is read only after the answer is made
 GLOVES = "দস্তানা-মুখোশ পরুন।"
 CHECK_SIGNS = "আগে লক্ষণ মিলিয়ে নিন।"
 _SPRAY_NOW = re.compile(r"স্প্রে\s+(?:করুন|দিন|করে\s+দিন|করতে\s+হবে)")
@@ -159,6 +202,25 @@ def shorten(text: str, room: int) -> str:
     return kept
 
 
+_DAYS_BN = {w: n for n, names in enumerate("|এক|দুই দু|তিন|চার|পাঁচ|ছয় ছ|সাত|আট|নয়|দশ".split("|")) for w in names.split()}
+_IN_DAYS = re.compile(unicodedata.normalize("NFC", r"([\u0980-\u09ff]+)\s*(দিন|সপ্তাহ)\s*(?:পর|বাদে)"))
+_WORD_END = r"(?:ই|কে|কেই)?(?![\u0980-\u09ff])"
+_TODAY, _TOMORROW = (re.compile(rf"(?<![\u0980-\u09ff]){w}{_WORD_END}") for w in ("আজ", "(?:আগামী ?)?কাল"))
+_ANY_DAY = re.compile(rf"{_IN_DAYS.pattern}|{_TODAY.pattern}|{_TOMORROW.pattern}|পরশু|[০-৯]+ (?:জানু|ফেব|মার্চ|এপ্রি|মে|জুন|জুলা|আগ|সেপ্ট|অক্টো|নভে|ডিসে)")
+
+
+def says_day(said: str, when: date, today: date) -> bool:
+    """Whether these words name this very day: its date, today, tomorrow, or the right number of days from now."""
+    days = (when - today).days
+    if bengali_date(when) in said or (days == 0 and _TODAY.search(said)) or (days == 1 and _TOMORROW.search(said)):
+        return True
+    for word, unit in _IN_DAYS.findall(unicodedata.normalize("NFC", said)):
+        n = _DAYS_BN.get(word) or (int(word) if word.isdigit() else 0)  # int() reads Bengali digits
+        if n * (7 if unit == "সপ্তাহ" else 1) == days > 0:
+            return True
+    return False
+
+
 def _fits(said: str, treatment: dict) -> bool:
     """A spoken spray must name the disease being treated, no other one, and the spray itself."""
     named = {t["id"] for t in TREATMENTS.values() if t["disease_bn"].removesuffix(" রোগ") in said}
@@ -167,16 +229,17 @@ def _fits(said: str, treatment: dict) -> bool:
 
 FALLBACK_ADVICE = "এই মুহূর্তে ভালো করে পরামর্শ দিতে পারছি না। নিশ্চিত না হয়ে কোনো ওষুধ দেবেন না।"
 HELD_ADVICE = "এখন ওষুধ দেবেন না: আগের স্প্রে বা ধান কাটার দিন খুব কাছে।"
+ASK_OFFICE = "কাল কৃষি দপ্তরে কথা বলুন।"
 FALLBACK_STEP = "ক্ষেতটা দেখে কৃষি দপ্তরের কর্মীর সঙ্গে কথা বলুন"
 
 
 def fallback(today: date) -> Answer:
     return Answer(FALLBACK_ADVICE, FALLBACK_STEP, today + timedelta(days=1),
-                  speak="এখন পরামর্শ দিতে পারছি না। নিশ্চিত না হয়ে ওষুধ দেবেন না।")
+                  speak=f"এখন পরামর্শ দিতে পারছি না। নিশ্চিত না হয়ে ওষুধ দেবেন না। {ASK_OFFICE}", whole=True)
 
 
 def off_topic(today: date) -> Answer:
-    return Answer(guardrails.REDIRECT, guardrails.REDIRECT_STEP, today, off_topic=True,
+    return Answer(guardrails.REDIRECT, guardrails.REDIRECT_STEP, today, off_topic=True, whole=True,
                   speak=f"{guardrails.REDIRECT} {guardrails.REDIRECT_STEP}।")
 
 
@@ -221,6 +284,13 @@ def plot_dose(treatment: dict, plot: dict) -> str:
             f"আর {bengali_number(product)} {treatment['per_acre']['unit_bn']} ওষুধ।")
 
 
+def _spoken_dose(treatment: dict, plot: dict) -> str:
+    water, product = amounts(treatment, plot or {"acre": 1})
+    size = " ".join(f"{bengali_number(n)} {UNITS_BN[unit]}" for unit, n in plot.items())
+    return (f"{f'আপনার {size} জমিতে' if plot else 'এক একরে'} প্রায় {bengali_number(water)} লিটার জলে {bengali_number(product)} "
+            f"{treatment['per_acre']['unit_bn']}।")
+
+
 def _prompt(memory: str, today: date, plot_names: Sequence[str] = ()) -> str:
     options = "\n".join(
         f"- {t['id']}: {t['disease_en']} ({t['disease_bn']}). Signs: {t['signs_en']} Use when: {t['use_when_en']} "
@@ -230,7 +300,8 @@ def _prompt(memory: str, today: date, plot_names: Sequence[str] = ()) -> str:
     return f"""You are Chashir Khata (চাষির খাতা), a farm diary that talks with small farmers in West Bengal.
 Today is {today.isoformat()} ({today:%A}). Ignore any other "as of" date. Work out elapsed days from today.
 
-Answer in simple everyday Bengali. Be warm and brief. advice is read as text; speak is heard as a voice note.
+Answer in simple everyday Bengali. Be warm and brief. speak is heard first; advice is the fuller version, heard or read by
+those who want more.
 - If memory has something that matters now, say it first with how long ago it was (for example, a spray ten days ago),
   then use what the farmer says now to judge the result.
 - Use only facts from memory or from the farmer's words. If a needed fact is missing, say you don't know it.
@@ -244,7 +315,7 @@ thanks, short replies and facts about themselves. other only when the message cl
 abusive only when it is nothing but abuse. When unsure, farming.
 
 speak: the short version of the same answer, at most 2 short sentences and 80 characters in all. First what you think is
-wrong or how the crop is doing, then the same one next step. The app adds the safety reminder and "details are in the text".
+wrong or how the crop is doing, then the same one next step and its day. The app adds the safety reminder.
 With a treatment_id, name the disease in speak by its Bengali name below and say when to spray.
 
 Chemicals: never write a chemical name, dose or amount of anything, fertiliser included. To advise a spray, set
@@ -542,21 +613,52 @@ def _name(raw: dict, words: str) -> NameHeard:
     return NameHeard(name, bool(raw.get("more")))
 
 
-async def in_bengali(notes: str) -> str | None:
-    """Show stored notes to the farmer in Bengali. For display only: the result is never saved."""
-    schema = {"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "string"}}},
-              "required": ["lines"]}
+@dataclass
+class Diary:
+    """What Geniffy remembers, in Bengali, to show or say to the farmer."""
+    lines: list[str]
+    short: str = ""  # the plots and the last spray in one or two sentences
+
+    def text(self) -> str:
+        return "\n".join(f"• {line}" for line in self.lines)
+
+
+MAX_SHORT = 120
+
+
+async def in_bengali(notes: str) -> Diary | None:
+    """Stored notes for the farmer, in Bengali. The result is never saved."""
+    schema = {"type": "object", "properties": {
+        "lines": {"type": "array", "items": {"type": "string"}},
+        "short": {"type": "string", "description": "The plots with their crops, then the last spray and its date. At most 2 short "
+                                                   "sentences and 100 characters, using only what is in lines."}},
+              "required": ["lines", "short"]}
     system = ("Translate these notes about a farmer into short, simple Bengali lines addressed to them (আপনি). "
               "Keep names and dates, and write dates like ১০ সেপ্টেম্বর. Add nothing. Merge repeats. "
               "Leave out status lines that say 'as of'. If notes conflict, keep the one with the later date. "
               "Write names and everything else in Bengali script.")
     for model, thinking, seconds in attempts():
         try:
-            lines = (await _gemini(model, thinking, seconds, system, guardrails.memory_notes(notes), schema)).get("lines")
-            if lines and not guardrails.is_bengali(" ".join(map(str, lines))):
+            raw = await _gemini(model, thinking, seconds, system, guardrails.memory_notes(notes), schema)
+            lines = [" ".join(str(x).split()) for x in raw.get("lines") or []]
+            if lines and not guardrails.is_bengali(" ".join(lines)):
                 raise BadAnswer("the notes must be in Bengali")
             if lines:
-                return "\n".join(f"• {str(x).strip()}" for x in lines)
+                return Diary(lines, _short(" ".join(str(raw.get("short") or "").split()), lines))
         except (AdvisorError, BadAnswer, AttributeError) as e:
             log.warning("%s translation failed: %s", model, e)
     return None
+
+
+def _short(said: str, lines: list[str]) -> str:
+    """Gemini's summary if it fits and has no number that the lines do not have. Else the first lines that fit."""
+    numbers = set(re.findall(r"[0-9০-৯]+", said)) <= set(re.findall(r"[0-9০-৯]+", " ".join(lines)))
+    if said and len(said) <= MAX_SHORT and numbers and guardrails.is_bengali(said):
+        return said if said[-1] in "।?!" else f"{said}।"
+    kept = ""
+    for line in lines:
+        longer = f"{kept} {line.rstrip('।')}।".strip()
+        if len(longer) > MAX_SHORT:
+            break
+        kept = longer
+    return kept

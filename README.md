@@ -2,7 +2,7 @@
 
 A farm diary that farmers in Bengal can talk to. Send a Bengali voice note to
 [@chashir_khata_bot](https://t.me/chashir_khata_bot). It remembers your plots, crops, sprays and damage, and answers with
-a short voice note and a text, always with one next step and the date to do it.
+a short voice note and one line to read: the next step and the date to do it.
 
 Studio1 Buildathon 2026, PS-04 Climate-Resilient Farm Advisory, Path 1. Memory by [Geniffy](https://docs.geniffy.com).
 
@@ -25,7 +25,7 @@ the crop and the spray, judges the result, and gives the next step.
 ## What it does
 
 - Listens to Bengali voice notes (up to 30 seconds) or typed Bengali, and answers with a voice note of about
-  15 seconds. The full advice comes as text.
+  15 seconds and one line of text. A button plays the rest.
 - Looks at a leaf photo, with or without a caption, for brown spot, blast and sheath blight in paddy.
 - Remembers plots, crops, sprays and damage, and picks up where the farmer left off.
 - Gives the spray dose per acre and for the farmer's own plot, in bigha, katha or acres.
@@ -36,6 +36,28 @@ the crop and the spray, judges the result, and gives the next step.
 - Shows the farmer's profile, with their plots, sizes and crops, on `/profile`.
 - Gives an extension worker a view of their own village, and personal storm and price alerts, for farmers who agreed to share.
 - Shows mandi prices on `/mandi`. **These are simulated sample data**, and every text and voice note says so.
+
+## Minimal reading
+
+The brief asks for "Bengali, by voice or with minimal reading". A farmer who can't read gets everything by ear.
+
+| What the farmer gets | When | What is in it |
+|---|---|---|
+| Voice note, at most 150 characters | always | their name, the diagnosis, the next step and its day; with a spray also "wear gloves and a mask" |
+| One line of text | always | `👉 <next step> — <date>` |
+| `🏪 দোকানে দেখান` card | with a spray | the name on the packet and the amount for their plot, to show to the dealer |
+| Second voice note, at most 350 characters | on a tap on **🔊 বিস্তারিত শুনুন** | product, dose for their plot, days between sprays and before harvest, spoken safety |
+
+- Storm plans, spray refusals, `/memory` and worker alerts work the same way: short voice note, one line, and the button for more.
+- Product, dose, waiting days and safety come from [agronomy.json](agronomy.json), in the card and the second voice note too.
+  When 350 characters are too few, code leaves out whole optional parts, never the dose or the safety.
+- Code checks that the first voice note says the right day, and says it itself if Gemini left it out or named another.
+- The second voice note is made only on the first tap and then reused. Its text is only in the bot's memory, because replies
+  are never stored, so a button from before a restart asks the farmer to ask again.
+- A dose can be played only on the day it was given, and not after a storm alert. Later, the farmer has to ask again, so the timing is checked again.
+- If speech fails, the full text is sent, so no advice is lost. `/lite` always sends the full text, without voice.
+
+Tests: [tests/test_minimal.py](tests/test_minimal.py).
 
 ## Architecture
 
@@ -67,7 +89,8 @@ the crop and the spray, judges the result, and gives the next step.
 ```
 voice note (OGG/Opus) -> ffmpeg -> Sarvam speech to text (or typed Bengali)
   -> Geniffy briefing(cue=farmer's words)
-  -> Gemini JSON, checked by code -> short voice note (Sarvam text to speech, 24 kbps) + full text
+  -> Gemini JSON, checked by code -> short voice note (Sarvam text to speech, 24 kbps) + one line of text
+  -> on a tap: second voice note with the dose and safety
   -> Geniffy saves the farmer's words (never the bot's reply)
 ```
 
@@ -82,7 +105,7 @@ A photo is shrunk to a small JPEG without its location data and shown to Gemini 
 Before a spray goes out, or when the farmer asks whether to spray, [guard.py](guard.py) has the last word. It reads the
 farmer's own sentences about sprays and harvest from Geniffy, works out the dates in code ("yesterday", "three days ago",
 "12 September"), and compares them with [agronomy.json](agronomy.json). Too soon gives "you sprayed (medicine) on (date), do
-not spray again before (next date)" in the voice note and the text, without a dose. Gemini's dates can only add a refusal. If
+not spray again before (next date)" in the voice note, without a dose. Gemini's dates can only add a refusal. If
 it is unclear which plot was sprayed, the spray counts for every plot; if memory cannot be read, no spray is advised.
 
 The photo is never stored. Geniffy gets only "farmer sent a photo of (plot)" and the farmer's caption, not the diagnosis.
@@ -120,7 +143,7 @@ A tenant is one village or farmer group (FPO). [state.py](state.py) keeps `tenan
 | Anyone who is not a worker gets nothing | `test_someone_who_is_not_a_worker_gets_nothing` |
 
 **Alerts.** `/alert cyclone <text>` sends each sharing farmer the steps from the storm playbook, starting with their own plot that
-flooded or lies low. The worker's text is quoted, and refused if it is not Bengali or names a chemical or a dose. For two days
+flooded or lies low. The worker's text (at most 100 characters, so that it can be heard whole) is quoted behind the button, and refused if it is not Bengali or names a chemical or a dose. For two days
 after it, those farmers get no spray advice. `/alert mandi` goes out only when a price moved by more than 5%, and only to farmers who grow that crop.
 
 Limits:
@@ -154,6 +177,9 @@ Everything a farmer sends and everything they get passes through [guardrails.py]
 | No banned pesticide, in Gemini's words, in a reply, or in `agronomy.json` | `banned`, [banned_pesticides.json](banned_pesticides.json) | `test_every_banned_name_is_found_...`, `test_the_bot_does_not_start_with_a_banned_product` |
 | No second spray too soon, none near harvest | [guard.py](guard.py) | [test_guard.py](tests/test_guard.py) |
 | Voice note at most 150 characters, name and apology included | `voice` | `test_the_whole_voice_note_is_at_most_150_characters_...` |
+| Second voice note at most 350 characters, with the dose and safety always in it | `fit`, `Answer.details` | `test_the_second_voice_note_never_drops_the_dose_or_the_safety` in [test_minimal.py](tests/test_minimal.py) |
+| The voice note says the right day | `says_day` | `test_the_first_voice_note_says_the_right_day_...` in [test_minimal.py](tests/test_minimal.py) |
+| A dose behind a button expires with its day | `_dose_expired` | `test_a_dose_is_only_for_its_own_day` in [test_minimal.py](tests/test_minimal.py) |
 | Replies are in Bengali script | `is_bengali`, `outgoing` | `test_only_bengali_script_counts_as_bengali` |
 | Every reply to a message ends with one next step and its date | `ends_with_step`, `fill_next_step` | `test_a_missing_next_step_or_date_gets_the_default`, `test_every_kind_of_answer_ends_with_the_step` |
 | Nothing skips the last check | `outgoing` | `test_everything_sent_to_telegram_goes_through_the_last_check` |
@@ -169,7 +195,9 @@ What they do not cover:
 
 ## Low bandwidth
 
-- `/lite` sends text only. The choice is kept in the profile. A long spray answer is about 2 KB of text.
+- `/lite` sends the full answer as text and no voice. The choice is kept in the profile. A long spray answer is about 2 KB of text.
+- Without `/lite`, the second voice note costs data only when the farmer taps for it. In a live spray answer the first note was
+  26 KB and the second 68 KB.
 - Voice notes are mono Opus at 24 kbps. Measured on a real reply: 27 KB for 9.4 seconds, or 2.9 KB a second, so
   **a 15-second reply is about 43 KB**.
 - The bot resizes photos to at most 1280 pixels before uploading them to Gemini: test images of 2 to 9 MB became 0.2 to 0.45 MB.
@@ -244,8 +272,8 @@ For extension workers: `/village` their farmers who share · `/alert cyclone <te
   harvest window and the seed and fertiliser storage step are this project's own rules**, also not reviewed by an agronomist.
 - There is no weather feed. The bot reacts to a cyclone warning the farmer mentions and never claims a forecast.
 - The voice note is at most 150 characters in all. Code cuts it at a sentence, and always adds "wear
-  gloves and a mask" to a spray. The product, dose, days between sprays, days before harvest and full safety are in the text.
-- If speech fails, the answer still comes as text. If memory fails, no spray is advised.
+  gloves and a mask" to a spray. The product, dose, days between sprays, days before harvest and safety are in the second voice note.
+- If speech fails, the full answer comes as text. If memory fails, no spray is advised.
 - On a bad network the bot asks the farmer to wait, once per message, and tries again. If there is still no answer, it
   asks them to send the message again later. A reply more than 2 minutes late starts with an apology.
 
@@ -260,5 +288,6 @@ For extension workers: `/village` their farmers who share · `/alert cyclone <te
 [tests/test_journey.py](tests/test_journey.py) runs the ten-day story.
 [tests/test_storm_live.py](tests/test_storm_live.py) checks that the plot that flooded before is named first.
 [tests/test_guardrails_live.py](tests/test_guardrails_live.py) checks off-topic talk, an injection and the size of a real reply.
+[tests/test_minimal_live.py](tests/test_minimal_live.py) plays a spray answer, its button, a refusal and `/memory`.
 [tests/test_village_live.py](tests/test_village_live.py) seeds a village and checks the worker's view and a storm alert.
 [tests/test_guard_live.py](tests/test_guard_live.py) checks a spray that is too soon, another plot, and a near harvest.

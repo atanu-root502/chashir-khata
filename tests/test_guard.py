@@ -11,7 +11,7 @@ import bot
 import guard
 import memory
 from memory import Said
-from test_bot import USER, message, press, send, texts, world, fresh_locks  # noqa: F401
+from test_bot import USER, message, press, send, texts, world, fresh_locks, tap  # noqa: F401
 
 DAY = date(2026, 9, 23)
 T = advisor.TREATMENTS
@@ -36,8 +36,8 @@ def check(said, words=ASK, names=(RIVER, ROAD), notes="", today=DAY, **extra):
 
 
 def no_dose_in(a, today=DAY):
-    text = a.text(today)
-    return a.treatment is None and not any(mark in text + a.voice(today) for mark in ("💊", "📐", "লিটার", "মিলিলিটার", "গ্রাম"))
+    said = a.text(today) + a.voice(today) + a.details(today) + a.line(today)
+    return a.treatment is None and a.card(today) == "" and not any(mark in said for mark in ("💊", "📐", "লিটার", "মিলিলিটার", "গ্রাম"))
 
 
 def test_too_soon_gives_the_exact_sentence_in_voice_and_text_and_no_dose():
@@ -201,12 +201,15 @@ real = advisor.advise
 @pytest.mark.parametrize("last", ["", "2026-09-20", "2026-08-01"])
 def test_a_whole_turn_refuses_whatever_date_gemini_gives(world, monkeypatch, last):  # noqa: F811
     m = ask_bot(monkeypatch, lambda *_: [told()], last_spray_date=last)
-    assert REFUSED in texts(m)[-1] and "💊" not in texts(m)[-1] and T["sheath_blight"]["dose_bn"] not in texts(m)[-1]
+    assert [t[0] for t in texts(m)] == ["👉"] and "স্প্রে করুন" not in texts(m)[0]
     assert REFUSED in bot.speech.speak.await_args.args[0] and world.calls[-1][:3] == ("remember", USER, ASK)
+    more = tap(m)
+    assert REFUSED in more and "লিটার" not in more
 
 
 def test_a_whole_turn_gives_the_dose_when_nothing_stands_in_the_way(world, monkeypatch):  # noqa: F811
-    assert T["sheath_blight"]["dose_bn"] in texts(ask_bot(monkeypatch, lambda *_: []))[-1]
+    m = ask_bot(monkeypatch, lambda *_: [])
+    assert T["sheath_blight"]["product"] in texts(m)[0] and "৬৫ লিটার জলে ৬৫ মিলিলিটার" in tap(m)
 
 
 @pytest.mark.parametrize("last", ["", "2026-09-20"])
@@ -214,7 +217,8 @@ def test_no_dose_when_the_records_cannot_be_read(world, monkeypatch, last):  # n
     def down(*_):
         raise GeniffyError("down", request_id="req_1")
     m = ask_bot(monkeypatch, down, last_spray_date=last)
-    assert guard.MEMORY_DOWN in texts(m)[-1] and "💊" not in texts(m)[-1]
+    assert len(texts(m)) == 1 and guard.MEMORY_DOWN in bot.speech.speak.await_args.args[0]
+    assert guard.MEMORY_DOWN in (more := tap(m)) and "লিটার" not in more
 
 
 def test_the_farmers_sentences_are_read_from_geniffy(monkeypatch):

@@ -118,7 +118,7 @@ async def _look_once(jpeg: bytes, caption: str, memory: str, today: date) -> Sig
 def ask_again(today: date) -> advisor.Answer:
     return advisor.Answer("ছবি দেখে নিশ্চিত হতে পারছি না, তাই কোনো ওষুধ বলছি না।",
                           "দিনের আলোয় একটা পাতার কাছ থেকে ছবি পাঠান, বা কী দেখছেন মুখে বলুন", today,
-                          speak="ছবি দেখে নিশ্চিত হতে পারছি না। দিনের আলোয় একটা পাতার কাছ থেকে আবার ছবি পাঠান।")
+                          speak="ছবি দেখে নিশ্চিত হতে পারছি না। আজই দিনের আলোয় একটা পাতার কাছ থেকে আবার ছবি পাঠান।", whole=True)
 
 
 def check_signs_first(issue: str) -> str:
@@ -129,7 +129,7 @@ def ask_to_confirm(issue: str, today: date) -> advisor.Answer:
     t = advisor.TREATMENTS[issue]
     return advisor.Answer(f"ছবি দেখে {t['disease_bn']} হতে পারে, তবে আমি নিশ্চিত নই। মিলিয়ে দেখুন: {t['signs_bn']}",
                           "লক্ষণ মিললে হ্যাঁ বলুন, না মিললে কী দেখছেন বলুন", today,
-                          speak=f"{t['disease_bn']} হতে পারে: {t['signs_bn']} মিললে হ্যাঁ বলুন।")
+                          speak=f"{t['disease_bn']} হতে পারে: {t['signs_bn']} মিললে আজই হ্যাঁ বলুন।", whole=True)
 
 
 def sure_note(seen: Sighting) -> str:
