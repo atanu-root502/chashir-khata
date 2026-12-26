@@ -75,6 +75,10 @@ class GeminiOffline(AdvisorError):
     """Gemini could not be reached, or took too long."""
 
 
+class NoSymptom(BadAnswer):
+    """A diagnosis or a spray when the farmer's message now names no sign of trouble: it can only have come from memory."""
+
+
 class BadTiming(BadAnswer):
     """The spray is too soon after the last one, or too close to harvest. answer is the same one without the spray."""
     answer: "Answer"
@@ -280,6 +284,19 @@ def off_topic(today: date) -> Answer:
                   speak=f"{guardrails.REDIRECT} {guardrails.REDIRECT_STEP}।")
 
 
+ASK_PLOT_STEP = "কোন জমিতে কী সমস্যা হচ্ছে, বলুন"
+_ASK_PLOT = {"greeting": "নমস্কার! কোন জমিতে কী সমস্যা হচ্ছে, বলুন।",
+             "name": "আমি চাষির খাতা, আপনার চাষের খাতা। কোন জমিতে কী সমস্যা হচ্ছে, বলুন।",
+             "other": "কোন জমিতে কী সমস্যা হচ্ছে, বলুন। পাতায় বা গাছে কী দেখছেন, সেটাও বলুন।"}
+
+
+def ask_plot(today: date, why: str = "other", keep: bool = False) -> Answer:
+    """A greeting or a message that says nothing wrong: ask what is wrong on which plot. No diagnosis, card or dose.
+    Unless keep (a question about the farm), nothing of it is saved, like an off-topic message."""
+    said = _ASK_PLOT[why]
+    return Answer(said, ASK_PLOT_STEP, today, off_topic=not keep, whole=True, speak=said)
+
+
 def default_step(today: date) -> str:
     return f"{bengali_day(today + timedelta(days=guardrails.DEFAULT_DAYS), today)}, {guardrails.DEFAULT_STEP}।"
 
@@ -423,6 +440,7 @@ those who want more.
   before it nor within 48 hours after it stops, clear the drains, harvest grain that is ripe, and note damage plot by plot.
 - Always end with exactly one next step and the date to do it.
 - Do not greet the farmer or use their name; the app does that.
+- Memory is background only. Never diagnose from memory alone: a diagnosis_id needs signs in the farmer's message now.
 
 topic: farming for anything about their plots, crops, animals, weather, money, tools or pesticide safety, and for greetings,
 thanks, short replies and facts about themselves. other only when the message clearly has nothing to do with any of these.
@@ -449,8 +467,7 @@ words. Else empty. Fill it in, and harvest_date too, but do not hold back a diag
 when to spray again: the app checks the dates and refuses a spray that is too soon or too near harvest.
 plot_acre, plot_bigha, plot_katha: the size of the plot being treated, exactly as the farmer gave it, from memory or
 their words. 2 bigha 5 katha is plot_bigha 2 and plot_katha 5. Never convert or guess; use 0 if it is not known or if it
-is unclear which plot is meant. If they are only now giving the size for disease signs they already reported and have
-not sprayed for, choose the diagnosis_id for those signs again.
+is unclear which plot is meant.
 harvest_date: only if the farmer said when they will harvest. Else empty.
 changed: only when the farmer's words now contradict or replace a fact in memory about their crop, plot or season.
 Copy that single fact exactly from the "What is known" list into old_fact. New extra information is not a change.
@@ -578,12 +595,13 @@ async def _post(request: dict, seconds: float) -> httpx.Response:
 
 
 def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = None, memory: str = "",
-          words: str = "") -> Answer:
+          words: str = "", reported: bool = True) -> Answer:
     """Turn Gemini's JSON into an Answer, or raise BadAnswer saying which rule it broke.
 
     A dose needs diagnosis_id with confidence high (medium is enough when only names the disease the farmer has just
     confirmed). Medium otherwise asks the farmer to check the signs; low gives no spray. A plot size counts only when the
-    farmer's words or memory state it.
+    farmer's words or memory state it. Without reported (signs in the farmer's message now, a photo, or signs they are
+    confirming), there may be no diagnosis and no spray at all: memory alone never gives one.
     """
     if not isinstance(raw, dict):
         raise BadAnswer("not an object")
@@ -611,6 +629,9 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
     confidence = raw.get("confidence")
     if confidence not in ("low", "medium", "high"):
         raise BadAnswer("confidence must be low, medium or high")
+    if not reported and (chosen != "unknown" or any(_SPRAY_NOW.search(x) for x in (speak, advice, step))):
+        raise NoSymptom("the farmer's message now names no sign of trouble, so diagnosis_id must be unknown and no spray. "
+                        "Memory is only background; ask what is wrong on which plot")
     treatment, confirm = TREATMENTS.get(chosen), ""
     if treatment and (confidence == "low" or confidence == "medium" and not only):
         treatment, confirm = None, chosen if confidence == "medium" else ""  # no dose before the farmer is sure
@@ -729,11 +750,17 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
     Raises GeminiOffline when no model could be reached. Any other failure gives the safe fallback.
     """
     system = _prompt(memory, today, plot_names)
+    kind = guardrails.kind(words)
+    reported = bool(only or note) or kind == "problem"  # a photo or signs being confirmed count as signs reported now
+    if not reported:
+        system += ("\nApp note: the farmer's message now names no sign of disease or damage. Use memory only as background "
+                   "and never diagnose from it: diagnosis_id unknown, confidence low, and no spray. If they need help with "
+                   "a crop, ask what is wrong on which plot.")
     if not memory_ok:
         system += "\nMemory could not be read just now. Say so briefly and use diagnosis_id unknown."
     if note:
         system += f"\n\nApp note: {note}"
-    problem, offline = "", True
+    problem, offline, no_symptom = "", True, False
     for model, thinking, seconds in attempts(fallback=True):
         user = guardrails.farmer_words(words) + (f"\n\n[App check: the last draft was refused: {problem}. Fix that.]" if problem else "")
         try:
@@ -741,7 +768,13 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
             if not note and isinstance(raw, dict) and guardrails.is_off_topic(raw.get("topic"), words):
                 log.info("off-topic message, polite redirect")
                 return off_topic(today)
-            return settle(check(raw, today, memory_ok, only, memory, words), words, today)
+            return settle(check(raw, today, memory_ok, only, memory, words, reported), words, today)
+        except NoSymptom as e:
+            if kind == "chat":  # nothing about the farm, yet a diagnosis: memory took over, so no second try
+                log.info("%s diagnosed from memory alone on an unrelated message", model)
+                return ask_plot(today)
+            problem, offline, no_symptom = str(e), False, True
+            log.warning("%s answer refused: %s", model, problem)
         except BadTiming as e:
             log.info("%s chose a spray at a bad time: %s", model, e)
             return settle(e.answer, words, today)
@@ -753,7 +786,7 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
             log.warning("%s failed: %s", model, e)
     if offline:
         raise GeminiOffline("no model could be reached")
-    return fallback(today)
+    return ask_plot(today, keep=True) if no_symptom else fallback(today)
 
 
 # How farmers name the diseases in agronomy.json. বাদামি দাগ alone is a sign, so it counts only with রোগ.

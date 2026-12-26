@@ -137,6 +137,46 @@ def _about_farm(words: str) -> bool:
     return bool(_FARM.search(_nfc(words)))
 
 
+# What a farmer sees going wrong on a plant or plot. A diagnosis or a dose needs one of these in the words of this turn:
+# memory alone never makes one.
+_SIGN = _pattern(r"দাগ|ছোপ|পোকা|ছত্রাক|ফাঙ্গাস|রোগ|ঝলস|খোল\s*(?:ধসা|পচা)|খোলধসা|ব্লাস্ট|ব্রাউন\s*স্পট|শিথ\s*ব্লাইট")
+# These mean something else too (হলুদ is turmeric, clothes শুকিয়ে যায়, a party is a blast), so they count only with a
+# word about the plant or the farm.
+_SIGN_ON_PLANT = _pattern(
+    r"হলুদ|হলদে|বাদামি|বাদামী|কালচে|শুকি|শুকো|শুকন|পচ|কুঁকড়|কোঁকড়|মুড়ে|ঢলে|নেতিয়ে|ঝরে|ঝরছ|মরে|মরছ|মারা\s+যা|"
+    r"ফুটো|ছিদ্র|ডুবে|হেলে|চিটে|"
+    r"\bspots?\b|yellow|brown|wilt|\brot|\bdying\b|\bdead\b|\bdry|\bpests?\b|insect|\bworms?\b|blight|blast|disease|"
+    r"fung|lesion|patch|holes?\b|\bcurl|\bdag\b|\bpoka\b|holud")
+_PLANT = _pattern(r"পাতা|শিষ|খোল|leaf|leaves|plant|stem|\bdhan\b")
+_GREETING = _pattern(
+    r"^\W*(?:h+i+|hello+|hey+|hii+|good\s+(?:morning|afternoon|evening|night)|namaste|namaskar|salaam?|"
+    r"নমস্কার|নমস্তে|হ্যালো|হাই|সালাম|আসসালামু?\s*আলাইকুম|আস্সালামু?\s*আলাইকুম|সুপ্রভাত|শুভ\s*(?:সকাল|সন্ধ্যা|রাত্রি)|"
+    r"কেমন\s+আছেন|কেমন\s+আছো|কেমন\s+আছিস|ভালো\s+আছেন)"
+    r"(?:\W+(?:দাদা|দিদি|ভাই|বোন|কাকা|there|bro|sir|কেমন\s+আছেন|কেমন\s+আছো|how\s+are\s+you|ভালো\s+আছেন))*\W*$")
+_ASKS_NAME = _pattern(
+    r"^\W*(?:what(?:'|’)?s|what\s+is)\s+your\s+name\W*$|^\W*who\s+are\s+you\W*$|"
+    r"^\W*(?:তোমার|আপনার|তোর)\s+নাম\s+(?:কী|কি)\W*$|^\W*(?:তুমি|আপনি|তুই)\s+কে\W*$")
+
+
+def kind(words: str) -> str:
+    """What this message is, read by code before anything is advised: "problem" when it names a symptom or a disease,
+    "question" when it is about the farm without one, "chat" for greetings and anything unrelated."""
+    words = _nfc(words)
+    farm = _about_farm(words) or bool(_PLANT.search(words))
+    if _SIGN.search(words) or farm and _SIGN_ON_PLANT.search(words):
+        return "problem"
+    return "question" if farm else "chat"
+
+
+def is_greeting(words: str) -> bool:
+    """Only a greeting, or only a question about who the bot is: the bot answers them itself."""
+    return bool(_GREETING.search(_nfc(words)) or asks_name(words))
+
+
+def asks_name(words: str) -> bool:
+    return bool(_ASKS_NAME.search(_nfc(words)))
+
+
 def worker_text(text: str) -> str | None:
     """A worker's own words for an alert, cleaned, or None when farmers must not get them from the bot."""
     words = re.sub(r"[“”\"]", "", clean(text))  # it will be quoted, and quotes may not hide anything from the last check

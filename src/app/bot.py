@@ -617,6 +617,10 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             return
         if (name is None or _about_name(words)) and await _hear_name(chat, user, words, name, today):
             return
+        if guardrails.is_greeting(words):  # before memory is read, so nothing recalled can turn it into a diagnosis
+            why = "name" if guardrails.asks_name(words) else "greeting"
+            await _finish(chat, user, words, advisor.ask_plot(today, why), today)
+            return
         notes, memory_ok = await _recall(chat, user, _cue(words))
         hinted = to_confirm.pop(user, None)
         last = await _last_spray(chat, user, notes, today) if memory_ok else None
