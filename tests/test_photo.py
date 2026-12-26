@@ -17,7 +17,7 @@ CAPTION = "আমার নদীর ধারের জমির পাতা"
 LOOK = {"crop": "paddy", "symptoms": "Small brown spots.", "likely_issue_id": "brown_spot", "confidence": "high",
         "need_better_photo": False}
 ADVICE = {"advice": "আজই ব্যবস্থা নিন।", "next_step": "জমিতে স্প্রে করুন", "when": "2026-09-10",
-          "treatment_id": "brown_spot", "last_spray_date": "", "harvest_date": "", "plot_acre": 0, "plot_bigha": 2,
+          "diagnosis_id": "brown_spot", "confidence": "high", "last_spray_date": "", "harvest_date": "", "plot_acre": 0, "plot_bigha": 2,
           "plot_katha": 0, "changed": "none", "old_fact": ""}
 
 
@@ -45,7 +45,7 @@ def world(monkeypatch, tmp_path):
             raise advisor.AdvisorError("HTTP 503")
         return w.look | (w.second_look if second else {}) if is_photo else w.advice
     monkeypatch.setattr(advisor, "_gemini", gemini)
-    monkeypatch.setattr(bot.memory, "recall", lambda u, cue: "MEMORY NOTES")
+    monkeypatch.setattr(bot.memory, "recall", lambda u, cue: "MEMORY NOTES\n- [2026-09-05] আমার নদীর ধারের দুই বিঘা জমিতে ধান।")
     monkeypatch.setattr(bot.memory, "said_about", lambda *_: [])
     monkeypatch.setattr(bot.memory, "remember", lambda u, words, day: w.saved.append((words, day)))
     monkeypatch.setattr(bot.speech, "speak", AsyncMock(return_value=b"OggS"))
@@ -142,7 +142,7 @@ def test_farmer_is_told_when_neither_look_reaches_gemini(world):
 
 
 def test_advice_cannot_switch_to_another_disease(world):
-    world.advice["treatment_id"] = "blast"
+    world.advice |= {"diagnosis_id": "blast", "confidence": "high"}
     send()
     assert "🏪" not in written() and "ওষুধ দেবেন না" in spoken() and more().startswith(advisor.FALLBACK_ADVICE)
 

@@ -119,6 +119,13 @@ def ask_again(today: date) -> advisor.Answer:
                           speak="ছবি দেখে নিশ্চিত হতে পারছি না। আজই দিনের আলোয় একটা পাতার কাছ থেকে আবার ছবি পাঠান।", whole=True)
 
 
+def cannot_look(today: date) -> advisor.Answer:
+    """Gemini could not look at the photo, or gave nothing usable. Never a guess: ask for words or another try."""
+    return advisor.Answer("ছবিটা এখন দেখতে পারলাম না, তাই কোনো ওষুধ বলছি না।",
+                          "পাতার দাগগুলো কেমন মুখে বলুন, বা একটু পরে আবার ছবি পাঠান", today,
+                          speak="ছবিটা এখন দেখতে পারলাম না। দাগগুলো কেমন, আজই মুখে বলুন, বা একটু পরে আবার ছবি পাঠান।", whole=True)
+
+
 def check_signs_first(issue: str) -> str:
     return f"স্প্রের আগে মিলিয়ে নিন: {advisor.TREATMENTS[issue]['signs_bn']} না মিললে স্প্রে করবেন না।"
 
@@ -132,7 +139,7 @@ def ask_to_confirm(issue: str, today: date) -> advisor.Answer:
 
 def sure_note(seen: Sighting) -> str:
     return (f"The farmer just sent a photo. The app's photo check clearly fits {seen.issue}. Visible: {seen.symptoms} "
-            f"Treat those as the signs reported now: treatment_id is {seen.issue}, unless an earlier spray, a near "
+            f"Treat those as the signs reported now: diagnosis_id is {seen.issue} with confidence high, unless an earlier spray, a near "
             "harvest or recovery rules a spray out.")
 
 
@@ -140,7 +147,7 @@ def confirm_note(issue: str) -> str:
     t = advisor.TREATMENTS[issue]
     return (f"The farmer's last photo looked like {issue}, but not clearly. The app asked whether these signs match: "
             f"{t['signs_en']} If the farmer's words now confirm it (a plain yes is enough), count those signs as reported "
-            "by the farmer. If they say no or are unsure, use treatment_id none. If they talk about something else, "
+            "by the farmer. If they say no or are unsure, use diagnosis_id unknown. If they confirm, confidence is high. If they talk about something else, "
             "ignore the photo.")
 
 

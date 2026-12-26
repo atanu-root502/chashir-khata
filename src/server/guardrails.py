@@ -217,14 +217,14 @@ def check_model_text(name: str, text: str, limit: int) -> None:
     if len(text) > limit:
         raise BadAnswer(f"{name} is too long")
     if names_chemical(text):
-        raise BadAnswer(f"{name} names a chemical or an amount; use treatment_id instead")
+        raise BadAnswer(f"{name} names a chemical or an amount; use diagnosis_id instead")
 
 
 def fill_next_step(raw: dict, today: date) -> dict:
     """Gemini's reply with a default next step or date where it left one out."""
     if not isinstance(raw, dict):
         return raw
-    spray = raw.get("treatment_id") not in (None, "", "none")
+    spray = raw.get("diagnosis_id") not in (None, "", "unknown", "none") and raw.get("confidence") == "high"
     added = {}
     if not str(raw.get("next_step") or "").strip():
         added["next_step"] = SPRAY_STEP if spray else DEFAULT_STEP

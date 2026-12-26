@@ -219,7 +219,7 @@ def test_words_about_the_farm_are_never_turned_away(gemini):
 
 # ---- Output ----
 
-@pytest.mark.parametrize("change", [{"advice": None}, {"advice": 5}, {"plot_bigha": "2"}, {"plot_bigha": True}, {"treatment_id": "ddt"},
+@pytest.mark.parametrize("change", [{"advice": None}, {"advice": 5}, {"plot_bigha": "2"}, {"plot_bigha": True}, {"diagnosis_id": "ddt", "confidence": "high"},
                                     {"plots_heard": {}}, {"plots_heard": [{"name": "ক"}]}, {"topic": "cricket"}, "missing", "list"])
 def test_json_that_does_not_fit_the_schema_is_refused(monkeypatch, change):
     raw = [GOOD] if change == "list" else {k: v for k, v in GOOD.items() if k != "speak"} if change == "missing" else GOOD | change
@@ -329,7 +329,7 @@ def test_a_missing_next_step_or_date_gets_the_default(gemini, gap):
 
 
 def test_a_spray_without_a_step_gets_a_spray_step_for_today():
-    filled = guardrails.fill_next_step({"treatment_id": "blast", "next_step": "", "when": ""}, DAY)
+    filled = guardrails.fill_next_step({"diagnosis_id": "blast", "confidence": "high", "next_step": "", "when": ""}, DAY)
     assert filled["next_step"] == guardrails.SPRAY_STEP and filled["when"] == DAY.isoformat()
     assert guardrails.fill_next_step(GOOD, DAY) == GOOD and guardrails.fill_next_step([1], DAY) == [1]
 

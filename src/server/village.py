@@ -115,14 +115,29 @@ def _block(v: View, today: date) -> str:
 
 def storm_alert(v: View, village: str, text: str, today: date) -> advisor.Answer:
     """The playbook, starting with this farmer's own flood-prone plot. The worker's words are quoted, not followed."""
+    return _alert(v, f"⛈️ {village} থেকে ঝড়ের সতর্কবার্তা: “{text}”", f"গ্রামের কৃষিকর্মী বলছেন: “{text}”", today)
+
+
+def forecast_alert(v: View, forecast: str, today: date) -> advisor.Answer:
+    """The same playbook when the forecast's gusts are strong. forecast is the app's own sentence, from weather.py."""
+    return _alert(v, f"⛈️ {forecast}", forecast, today, storm.NO_FORECAST, FORECAST_NOTE)
+
+
+FORECAST_NOTE = "পূর্বাভাস বদলাতে পারে, রেডিও আর সরকারি সতর্কবার্তাও শুনুন।"  # in place of "I don't know when it comes"
+
+
+def _alert(v: View, head: str, first: str, today: date, swap: str = "", swap_for: str = "") -> advisor.Answer:
     answer = storm.plan(v.plots, None, today, v.read)
-    answer.advice = f"⛈️ {village} থেকে ঝড়ের সতর্কবার্তা: “{text}”\n\n{answer.advice}"
+    answer.advice = f"{head}\n\n{answer.advice}"
+    if swap:
+        answer.plan = [swap_for if line == swap else line for line in answer.plan]
+        answer.more = [(rank, swap_for if part == swap else part) for rank, part in answer.more]
     room = advisor.MAX_SPOKEN - guard.ROOM_FOR_NAME  # the 48-hour warning comes last and must never be cut off
     heard = (f"ঝড়ের সতর্কতা, {answer.speak}", answer.speak, f"ঝড়ের সতর্কতা। {storm.STEPS['delay']['say_bn']}")
     answer.speak = next(s for s in heard if len(s) <= room)
     # The farmer's own past flood comes before the note on forecasts. The storage step has no source, so it gives way first.
-    ranks = {advisor.QUOTE: 1, storm.NO_FORECAST: 2, storm.STEPS["storage"]["do_bn"]: 4}
-    answer.more = [(0, f"গ্রামের কৃষিকর্মী বলছেন: “{text}”"), *((ranks.get(part, rank), part) for rank, part in answer.more)]
+    ranks = {advisor.QUOTE: 1, storm.NO_FORECAST: 2, FORECAST_NOTE: 2, storm.STEPS["storage"]["do_bn"]: 4}
+    answer.more = [(0, first), *((ranks.get(part, rank), part) for rank, part in answer.more)]
     return answer
 
 

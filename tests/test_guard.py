@@ -176,7 +176,7 @@ def test_an_answer_without_a_spray_is_corrected_only_when_the_farmer_asks_to_spr
 
 
 RAW = {"advice": "আজই ব্যবস্থা নিন।", "speak": "খোল ধসা রোগ। আজ স্প্রে করুন।", "next_step": "ক্ষেতে স্প্রে করুন", "when": "2026-09-23",
-       "treatment_id": "sheath_blight", "last_spray_date": "", "harvest_date": "", "plot_bigha": 1}
+       "diagnosis_id": "sheath_blight", "confidence": "high", "last_spray_date": "", "harvest_date": "", "plot_bigha": 1}
 
 
 def ask_bot(monkeypatch, said, words=ASK, **raw):
@@ -187,6 +187,7 @@ def ask_bot(monkeypatch, said, words=ASK, **raw):
     monkeypatch.setattr(advisor, "_gemini", gemini)
     monkeypatch.setattr(bot.advisor, "advise", advise)
     monkeypatch.setattr(bot.memory, "said_about", said)
+    monkeypatch.setattr(bot.memory, "recall", lambda u, cue: f"- [2026-09-01] আমার {RIVER} এক বিঘা, {ROAD} এক বিঘা।")
     press("consent:yes")
     bot.state.set_name(USER, "")
     bot.state.set_today(USER, DAY)

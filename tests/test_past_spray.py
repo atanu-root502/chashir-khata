@@ -15,7 +15,7 @@ FACT = "The user sprayed a mix of azoxystrobin and tricyclazole medicine on the 
 WORDS = "আজ নদীর ধারের জমিতে অ্যাজক্সিস্ট্রবিন আর ট্রাইসাইক্লাজোল মেশানো ওষুধ স্প্রে করেছি।"
 NAME = advisor.TREATMENTS["brown_spot"]["product_bn"]
 RAW = {"advice": "দাগ কমেছে, ভালো খবর।", "speak": "দাগ কমেছে। পাঁচ দিন পরে ক্ষেত দেখুন।", "next_step": "ক্ষেত আবার দেখুন",
-       "when": "2026-09-25", "treatment_id": "none"}
+       "when": "2026-09-25", "diagnosis_id": "unknown", "confidence": "low"}
 
 
 def ask(picked, *lines, **extra):
