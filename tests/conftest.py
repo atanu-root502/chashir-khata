@@ -24,3 +24,18 @@ def farmer():
     user = f"test_{uuid.uuid4().hex[:12]}"
     yield user
     memory.forget(user)
+
+
+@pytest.fixture(autouse=True)
+def no_weather(monkeypatch, request):
+    """Offline tests never reach Open-Meteo: the network is down unless a test fakes a forecast. Live tests may."""
+    from src.server import weather
+    weather.clear()
+    for name in ("WEATHER_DEMO", "WEATHER_GUST_KMH"):
+        monkeypatch.delenv(name, raising=False)
+    if "live" not in request.keywords:
+        async def offline(params):
+            raise OSError("no network in offline tests")
+        monkeypatch.setattr(weather, "_get", offline)
+    yield
+    weather.clear()

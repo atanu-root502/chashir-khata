@@ -133,12 +133,13 @@ def test_one_sure_look_is_not_enough_for_a_dose(world):
     assert "🏪" not in written() and "লিটার" not in more() and bot.to_confirm == {USER: "brown_spot"}
 
 
-def test_farmer_is_told_when_neither_look_reaches_gemini(world):
+def test_when_neither_look_reaches_gemini_the_farmer_is_asked_to_describe_the_leaf_or_try_again(world):
     world.offline = True
     m = send(CAPTION)
-    m.reply_text.assert_awaited_once_with(bot.NETWORK_PROBLEM)
-    m.reply_voice.assert_not_awaited()
-    assert len(world.saved) == 1
+    m.reply_voice.assert_awaited_once()
+    assert "মুখে বলুন" in bot.speech.speak.await_args.args[0] and "আবার ছবি পাঠান" in bot.speech.speak.await_args.args[0]
+    assert [c.args[0] for c in m.reply_text.await_args_list] == [photo.cannot_look(DAY).line(DAY)]
+    assert len(world.saved) == 1 and "brown" not in world.saved[0][0]  # only the record that a photo was sent
 
 
 def test_advice_cannot_switch_to_another_disease(world):

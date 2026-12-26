@@ -243,14 +243,15 @@ def test_farmer_is_told_when_gemini_cannot_be_reached_and_the_words_are_kept(wor
     offline = AsyncMock(side_effect=advisor.GeminiOffline("ConnectError"))
     monkeypatch.setattr(bot.advisor, "advise", offline)
     monkeypatch.setattr(bot.photo, "look", offline)
-    if kind == "text":
+    if kind == "text":  # every model failed, the fallback too: the safe Bengali reply, which ends with a dated step
         bot.to_confirm[USER] = "blast"
         m = send(message())
         assert bot.to_confirm == {USER: "blast"}  # so a resent "yes" still means the same photo
-    else:
-        m = incoming("photo", AsyncMock())
-    assert texts(m) == [NETWORK] and world.calls[-1][0] == "remember"
-    m.reply_voice.assert_not_awaited()
+        assert texts(m) == [advisor.fallback(DAY).line(DAY)] and world.calls[-1][0] == "remember"
+        assert "নিশ্চিত না হয়ে" in bot.speech.speak.await_args.args[0]
+        return
+    m = incoming("photo", AsyncMock())  # vision failed: describe the leaf or try again
+    assert texts(m) == [bot.photo.cannot_look(DAY).line(DAY)] and world.calls[-1][0] == "remember"
 
 
 @pytest.mark.parametrize("slow, waits", [(0.01, 1), (60, 0)])
@@ -330,19 +331,26 @@ def app(monkeypatch):
 
 
 def test_the_command_menu_matches_the_handlers(app):
-    fake = SimpleNamespace(bot=SimpleNamespace(set_my_commands=AsyncMock()))
-    asyncio.run(app.post_init(fake))  # what Telegram is sent on startup
+    fake = SimpleNamespace(bot=SimpleNamespace(set_my_commands=AsyncMock()), bot_data={})
+
+    async def started():
+        await app.post_init(fake)
+        assert not fake.bot_data["tick"].done()  # follow-ups and the forecast are looked at while the bot runs
+        await app.post_shutdown(fake)
+        await asyncio.sleep(0)
+        assert fake.bot_data["tick"].cancelled()
+    asyncio.run(started())  # what Telegram is sent on startup
     assert fake.bot.set_my_commands.await_args.args[0] == [
         ("start", "শুরু করুন ও অনুমতি দিন"), ("memory", "খাতায় কী মনে রেখেছি"), ("profile", "আপনার প্রোফাইল দেখুন"),
-        ("mandi", "বাজারদর (নমুনা দাম)"), ("join", "গ্রামের সঙ্গে যুক্ত হোন"),
+        ("mandi", "বাজারদর (নমুনা দাম)"), ("weather", "আবহাওয়া ও স্প্রে করার দিন"), ("join", "গ্রামের সঙ্গে যুক্ত হোন"),
         ("lite", "শুধু লেখা, ভয়েস ছাড়া (কম নেট)"), ("forget", "সব তথ্য মুছে ফেলুন"), ("date", "ডেমো তারিখ বদলান"),
         ("village", "কৃষিকর্মীদের জন্য: গ্রামের খবর"), ("alert", "কৃষিকর্মীদের জন্য: সতর্কবার্তা পাঠান")]
     handled = [c for h in app.handlers[0] if isinstance(h, CommandHandler) for c in h.commands]
-    assert handled == ["start", "memory", "profile", "mandi", "join", "lite", "forget", "date", "village", "alert"]
+    assert handled == ["start", "memory", "profile", "mandi", "weather", "join", "lite", "forget", "date", "village", "alert"]
 
 
 def test_the_bot_still_starts_when_the_menu_cannot_be_set(app):
-    asyncio.run(app.post_init(SimpleNamespace(bot=SimpleNamespace(set_my_commands=AsyncMock(side_effect=TimedOut())))))
+    asyncio.run(app.post_init(SimpleNamespace(bot=SimpleNamespace(set_my_commands=AsyncMock(side_effect=TimedOut())), bot_data={})))
 
 
 def test_telegram_gets_generous_timeouts(app):
@@ -382,3 +390,20 @@ def test_keys_never_reach_the_log(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:secret")
     record = logging.LogRecord("x", logging.ERROR, "", 0, "GET /bot123:secret/getMe", None, None)
     assert "secret" not in bot.HideKeys().format(record)
+
+
+@pytest.mark.parametrize("arg, kept", [("2026-09-10", "2026-09-10"), ("2999-01-01", None), ("off", None), ("10-09-2026", None)])
+def test_the_demo_clock_only_goes_back(arg, kept):
+    m = message()
+    asyncio.run(bot.set_date(SimpleNamespace(message=m, effective_user=SimpleNamespace(id=USER)), SimpleNamespace(args=[arg])))
+    assert (state.profile(USER) or {}).get("demo_date") == kept
+    if arg == "2999-01-01":
+        assert m.reply_text.await_args.args[0] == bot.DATE_PAST
+
+
+def test_no_key_reaches_the_log(monkeypatch):
+    import logging
+    monkeypatch.setenv("LLM_FALLBACK_API_KEY", "sk-secret-123")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    line = bot.HideKeys("%(message)s").format(logging.LogRecord("x", 20, "", 0, "url /bot123:abc key sk-secret-123", (), None))
+    assert "abc" not in line and "sk-secret" not in line

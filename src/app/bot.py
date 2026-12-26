@@ -15,14 +15,20 @@ from telegram.error import BadRequest, NetworkError, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from src.memory import memory
-from src.memory.memory import GeniffyError
-from src.server import advisor, guard, guardrails, mandi, photo, speech, state, storm, village
+from src.memory.memory import GeniffyError, Said
+from src.server import advisor, guard, guardrails, mandi, photo, speech, state, storm, village, weather
 
 log = logging.getLogger("bot")
 KEYS = ("GENIFFY_API_KEY", "TELEGRAM_BOT_TOKEN", "SARVAM_API_KEY", "GEMINI_API_KEY")
+SECRETS = (*KEYS, "LLM_FALLBACK_API_KEY")  # never in the log
 turn = defaultdict(asyncio.Lock)  # one thing at a time per farmer, so /forget can't race a save
 to_confirm: dict[int, str] = {}  # farmer -> agronomy.json id a photo hinted at, until their next message
 
+FOLLOW_UP_DAYS = range(5, 31)  # a spray this many days ago is worth checking on: the demo's is ten
+FOLLOW_UP_AFTER = 10  # days after a spray the bot asks first how it worked
+WRITE_FIRST = range(7, 20)  # hours in India when the bot may write first on the real clock; the demo clock has none
+TICK = 60  # seconds between looks for a due follow-up
+WEATHER_EVERY = timedelta(minutes=30)  # between looks at the forecast for a storm alert
 MAX_KEPT = 500  # replies whose details can still be heard; the oldest goes first
 
 SLOW = 8  # seconds a step may take before the farmer is asked to wait
@@ -73,6 +79,11 @@ LISTEN = "🔊 বিস্তারিত শুনুন"
 OLD_DETAILS = "এই উত্তরটা পুরনো হয়ে গেছে। কী জানতে চান, আবার বলুন।"
 MORE_IN_LITE = "বাকিটা পড়তে সাশ্রয়ী মোড চালু করুন।"
 DUE = {"look": "ক্ষেতটা দেখে আমাকে জানান", "spray": "স্প্রের আগে আমাকে একবার জিজ্ঞেস করুন", "storm": "নিচু জমির নালা খুলে ঝড়ের প্রস্তুতি নিন"}
+DATE_HOW = "এভাবে লিখুন: /date 2026-09-10, আসল তারিখে ফিরতে /date off"
+DATE_PAST = "ডেমোর তারিখ আজকের আগের হতে হবে। এভাবে লিখুন: /date 2026-09-10"
+HOW_IS_IT = "দাগগুলো এখন কেমন? কমেছে, না বেড়েছে? মাইক চেপে বলুন।"
+HOW_IS_IT_SHORT = "দাগগুলো এখন কেমন? কমেছে, না বেড়েছে?"
+FOLLOW_UP_STEP = "ক্ষেত দেখে বলুন দাগ কমেছে কি না"
 NO_BENGALI_NOTES = "খাতা খুলেছি, কিন্তু এখন বাংলায় লিখে দিতে পারছি না। একটু পরে আবার /memory লিখুন।"
 
 
@@ -451,18 +462,41 @@ async def show_mandi(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     await chat.say(mandi.table() if allowed else ASK_CONSENT)
 
 
+async def show_weather(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    """Today's weather as a voice note, by name, then the card for the next days. /lite: the card alone.
+
+    Nothing is stored, so no consent is needed. Always the real day and the real forecast: the demo clock (/date) is
+    for the diary and follow-ups only, and WEATHER_DEMO only for spray advice and storm alerts.
+    """
+    user = update.effective_user.id
+    lite, today = state.is_lite(user), datetime.now(state.INDIA).date()
+    name = ((state.profile(user) or {}).get("name") or "") if guardrails.may_process(user) else ""
+    async with Exchange(update.message, lite=lite) as chat:
+        fc = await chat.step(weather.forecast(weather.place_for(user), live=True))
+        if not lite and (said := weather.spoken(fc, today)):
+            if ogg := await chat.speak(said, name=name):  # None when speech failed: the card still goes out
+                await chat.play(ogg)
+        await chat.say(weather.card(fc, today))
+
+
 async def _views(chat: Exchange, worker: int, today: date):
     """Each farmer who shares with this worker, one at a time, each from their own space and nobody else's."""
     for farmer in state.shared_farmers(worker):
         person = farmer["telegram_id"]
         if not state.may_see(worker, person):
             continue  # they said no while the others were being read
-        try:
-            said = await chat.step(asyncio.to_thread(memory.everything_said, person))
-            notes = await chat.step(asyncio.to_thread(memory.recall, person, storm.CUE))
-            yield village.look(farmer, said, notes, today)
-        except GeniffyError:
-            yield village.unread(farmer)
+        yield await chat.step(_look(farmer, today))
+
+
+async def _look(farmer: dict, today: date) -> village.View:
+    """One farmer's view, from their own memory space alone. Callers decide who may be looked at."""
+    person = farmer["telegram_id"]
+    try:
+        said = await asyncio.to_thread(memory.everything_said, person)
+        notes = await asyncio.to_thread(memory.recall, person, storm.CUE)
+        return village.look(farmer, said, notes, today)
+    except GeniffyError:
+        return village.unread(farmer)
 
 
 async def show_village(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -553,11 +587,17 @@ async def set_date(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     chat, user = Exchange(update.message), update.effective_user.id
     if ctx.args:
         try:
-            state.set_today(user, None if ctx.args[0] == "off" else date.fromisoformat(ctx.args[0]))
+            day = None if ctx.args[0] == "off" else date.fromisoformat(ctx.args[0])
         except ValueError:
-            await chat.say("এভাবে লিখুন: /date 2026-09-10")
+            await chat.say(DATE_HOW)
             return
+        if day and day > datetime.now(state.INDIA).date():
+            await chat.say(DATE_PAST)  # the demo clock only goes back: a diary can't hold what was said tomorrow
+            return
+        state.set_today(user, day)
     await chat.say(f"📅 খাতার তারিখ: {state.today(user).isoformat()}")
+    if ctx.args and (farmer := state.profile(user)) and farmer["follow_up_on"]:
+        await follow_up(ctx.bot, user)  # the demo clock reached the day: no need to wait for the next tick
 
 
 async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -579,15 +619,20 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             return
         notes, memory_ok = await _recall(chat, user, _cue(words))
         hinted = to_confirm.pop(user, None)
+        last = await _last_spray(chat, user, notes, today) if memory_ok else None
         try:
             answer = await _storm_plan(chat, user, words, notes, memory_ok, today)
-            answer = answer or await chat.step(advisor.advise(notes, words, today, memory_ok,
-                                                              photo.confirm_note(hinted) if hinted else "",
+            answer = answer or await chat.step(advisor.advise(_with_spray(notes, last, today), words, today, memory_ok,
+                                                              photo.confirm_note(hinted) if hinted else "", only=hinted,
                                                               plot_names=_plot_names(user)))
-        except advisor.GeminiOffline:
-            answer = None
+        except advisor.GeminiOffline:  # every model, the fallback one too: the safe Bengali reply
+            answer = advisor.fallback(today)
             if hinted:
                 to_confirm[user] = hinted  # they will send the same reply again
+        if answer.confirm:
+            to_confirm[user] = answer.confirm  # no dose until they say the signs match, or send a photo
+        if last and not (answer.treatment or answer.plan or answer.sprayed):
+            answer.sprayed = _spray_record(last)  # code names the medicine and the day, from the farmer's own words
         await _finish(chat, user, words, answer, today, notes)
 
 
@@ -612,10 +657,38 @@ async def seen(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             answer = await _storm_plan(chat, user, caption, notes, memory_ok, today)
             answer = answer or await _judge_photo(chat, user, jpeg, caption, notes, memory_ok, today)
         except advisor.GeminiOffline:
-            answer = None
+            answer = photo.cannot_look(today)  # ask for words or another photo, never a guess
+        if answer.confirm:
+            to_confirm[user] = answer.confirm  # such as a caption naming a disease the photo does not show
         if answer and not caption:
             answer.changed, answer.plots_heard = "none", []  # a photo alone never changes what the farmer said
         await _finish(chat, user, photo.record(caption), answer, today, notes)
+
+
+async def _last_spray(chat: Exchange, user: int, notes: str, today: date) -> guard.Spray | None:
+    """The farmer's latest spray, read by code from their own sentences, when it is time to check how it worked."""
+    try:
+        said = await chat.step(asyncio.to_thread(memory.said_about, user, guard.TOPICS, guard.RELEVANT))
+    except GeniffyError:
+        return None
+    names = _plot_names(user)
+    known = set().union(*(guard.landmarks(n) for n in names)) if names else set()
+    sprays = [s for s in guard.sprays_told(guard.with_notes(said, notes), known, notes)
+              if (today - s.day).days in FOLLOW_UP_DAYS]
+    return max(sprays, key=lambda s: (s.day, bool(s.product), bool(s.words)), default=None)
+
+
+def _with_spray(notes: str, last: guard.Spray | None, today: date) -> str:
+    """The notes, and what code read about the last spray. Only for Gemini: it is never stored."""
+    if not last:
+        return notes
+    medicine = last.product["product"] if last.product else "a medicine the farmer named in their own words"
+    return (f"{notes}\n\nThe app read this from the farmer's own words:\n- [{last.said.isoformat()}] Last spray done on "
+            f"{last.day.isoformat()}, {(today - last.day).days} days before today: {medicine}.")
+
+
+def _spray_record(last: guard.Spray) -> advisor.Record:
+    return advisor.Record(last.said, "", last.product["product_bn"] if last.product else "", last.words)
 
 
 def _cue(words: str) -> str:
@@ -641,7 +714,7 @@ async def _judge_photo(chat: Exchange, user: int, jpeg: bytes, caption: str, not
                        today: date) -> advisor.Answer:
     sighting = await chat.step(photo.look(jpeg, caption, notes, today))
     if sighting is None:
-        return advisor.fallback(today)
+        return photo.cannot_look(today)
     if sighting.issue is None:
         return photo.ask_again(today)
     if not sighting.sure:
@@ -728,7 +801,24 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
 
 async def _guarded(chat: Exchange, user: int, words: str, notes: str, answer: advisor.Answer,
                    today: date) -> advisor.Answer:
-    """Every answer passes here. A spray goes out only after the farmer's own records show that the time is right."""
+    """Every answer passes here. A spray goes out only after the farmer's own records show that the time is right,
+    and with a warning first when rain is forecast."""
+    return await _with_weather(chat, user, await _timed(chat, user, words, notes, answer, today), today)
+
+
+async def _with_weather(chat: Exchange, user: int, answer: advisor.Answer, today: date) -> advisor.Answer:
+    """Rain within weather.RAIN_HOURS: the dose stays, the warning comes first, the spray waits. Then a hot spray day:
+    early morning or late afternoon. No forecast: no change."""
+    if not answer.treatment or not weather.applies(today):
+        return answer
+    fc = await chat.step(weather.forecast(weather.place_for(user), today))
+    return weather.in_heat(weather.hold_spray(answer, fc, today), fc, today)
+
+
+async def _timed(chat: Exchange, user: int, words: str, notes: str, answer: advisor.Answer,
+                 today: date) -> advisor.Answer:
+    if answer.treatment and not answer.plot:  # the farmer's own plot size, from what they said before
+        answer.plot = advisor.known_plot(state.profile(user)["plots"], words)
     spray = answer.treatment or answer.held
     if spray and _storm_hold(user, today):
         return guard.no_dose(answer, today, STORM_HOLD)
@@ -844,8 +934,121 @@ async def _save(chat: Exchange, user: int, words: str, answer: advisor.Answer | 
         if answer:
             state.add_plots(user, answer.plots_heard)
             state.set_next(user, answer.when, "spray" if answer.treatment else "storm" if answer.plan else "look")
+        _plan_follow_up(user, words, today)
     except GeniffyError:
         await chat.say(NOT_SAVED)
+
+
+def _plan_follow_up(user: int, words: str, today: date) -> None:
+    """A spray the farmer just reported, read by code from their words: ask first how it worked, FOLLOW_UP_AFTER days on."""
+    names = _plot_names(user)
+    known = set().union(*(guard.landmarks(n) for n in names)) if names else set()
+    sprays = [s for s in guard.sprays_told([Said(today, words)], known, "") if s.day <= today]
+    if sprays and (due := max(s.day for s in sprays) + timedelta(days=FOLLOW_UP_AFTER)) > today:
+        state.set_follow_up(user, due, due - timedelta(days=FOLLOW_UP_AFTER))
+        log.info("follow-up planned in %s days", (due - today).days)
+
+
+# ---- The bot writes first ----
+
+async def follow_up(bot, user: int) -> bool:
+    """Ask a farmer how their spray worked, by name, once its day has come on their clock. True when it went out.
+
+    The medicine and the day are read again from the farmer's own words in memory, so /forget leaves nothing to send.
+    """
+    async with turn[user]:
+        farmer = state.profile(user)
+        if not (farmer and farmer["consent"] and farmer["follow_up_on"]):
+            return False  # sent meanwhile, cancelled, or the farmer said no
+        today = state.today(user)
+        if today < date.fromisoformat(farmer["follow_up_on"]):
+            return False
+        if not farmer["demo_date"] and datetime.now(state.INDIA).hour not in WRITE_FIRST:
+            return False  # not at night: it waits for the morning
+        try:
+            said = await asyncio.to_thread(memory.said_about, user, guard.TOPICS, guard.RELEVANT)
+        except GeniffyError:
+            return False  # the next tick tries again
+        names = _plot_names(user)
+        known = set().union(*(guard.landmarks(n) for n in names)) if names else set()
+        day = farmer["follow_up_spray"] and date.fromisoformat(farmer["follow_up_spray"])
+        sprays = [s for s in guard.sprays_told(said, known, "") if s.day == day]
+        spray = max(sprays, key=lambda s: (bool(s.product), bool(s.words)), default=None)
+        if not spray or (today - spray.day).days not in FOLLOW_UP_DAYS:
+            state.set_follow_up(user, None)  # nothing left to ask about, or too late for it to help
+            return False
+        name = farmer["name"] or ""
+        answer = _follow_up_answer(spray, name, today)
+        chat = Exchange(Direct(bot, user), can_be_late=False, lite=bool(farmer["lite"]), asked=False)
+        try:
+            sent = await _send(chat, user, _reply(answer, name, today), today, name)
+        except TelegramError as e:  # such as a farmer who blocked the bot: never try again
+            log.error("follow-up failed: %s", type(e).__name__)
+            state.set_follow_up(user, None)
+            return False
+        if sent:
+            state.set_follow_up(user, None)
+            state.set_next(user, today, "look")
+            log.info("follow-up sent")
+        return sent
+
+
+def _follow_up_answer(spray: guard.Spray, name: str, today: date) -> advisor.Answer:
+    """Code's own words: the day and the medicine from the farmer's record, then the question. The name always fits."""
+    n, medicine = advisor.bengali_number((today - spray.day).days), spray.product["product_bn"] if spray.product else "ওষুধ"
+    on = advisor.bengali_date(spray.day)
+    room = advisor.MAX_SPOKEN - (len(name) + 2 if name else 0)
+    sprayed = f"{n} দিন আগে, {on}, {medicine} স্প্রে করেছিলেন।"
+    tries = (f"{sprayed} {HOW_IS_IT}", f"{sprayed} {HOW_IS_IT_SHORT}", f"{on} {medicine} দিয়েছিলেন। {HOW_IS_IT_SHORT}",
+             f"{n} দিন আগে, {on}, স্প্রে করেছিলেন। {HOW_IS_IT_SHORT}", HOW_IS_IT)
+    speak = next(t for t in tries if len(t) <= room)
+    return advisor.Answer(speak, FOLLOW_UP_STEP, today, speak=speak, whole=True,
+                          sprayed=advisor.Record(spray.said, "", spray.product["product_bn"] if spray.product else "", spray.words))
+
+
+async def weather_alerts(bot) -> list[int]:
+    """Strong gusts forecast for a farmer's village: the storm playbook, their flood-prone plot first, once per storm.
+
+    The alert starts the 48-hour no-spray hold, as a worker's /alert does. Returns who got it.
+    """
+    sent, forecasts = [], {}
+    for farmer in state.consenting():
+        user = farmer["telegram_id"]
+        place = weather.place_for(user)
+        today = state.today(user)
+        if not weather.applies(today) or _storm_hold(user, today):
+            continue  # on the demo clock without a demo forecast, or already warned for this storm
+        if place.key not in forecasts:
+            forecasts[place.key] = await weather.forecast(place, today)
+        fc = forecasts[place.key]
+        if not (fc and fc.gusty()):
+            continue
+        async with turn[user]:
+            farmer = state.profile(user)
+            if not (farmer and farmer["consent"]):
+                continue
+            view = await _look(farmer, today)  # their own space, for their own message
+            if await _push(bot, view, village.forecast_alert(view, weather.gust_text(fc), today), today):
+                state.set_storm_alert(user, today)
+                state.set_next(user, today, "storm")
+                sent.append(user)
+    return sent
+
+
+async def _tick(bot) -> None:
+    """Runs while the bot does: due follow-ups every TICK seconds, the forecast every WEATHER_EVERY."""
+    looked = None
+    while True:
+        try:
+            for farmer in state.waiting_follow_ups():
+                await follow_up(bot, farmer["telegram_id"])
+            if looked is None or datetime.now(timezone.utc) - looked >= WEATHER_EVERY:
+                looked = datetime.now(timezone.utc)
+                if who := await weather_alerts(bot):
+                    log.info("storm alert from the forecast sent to %s farmers", len(who))
+        except Exception as e:  # noqa: BLE001 - one bad round must not stop the next
+            log.error("tick failed: %s", type(e).__name__)
+        await asyncio.sleep(TICK)
 
 
 async def failed(_: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -857,7 +1060,7 @@ class HideKeys(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         text = super().format(record)
-        for name in KEYS:
+        for name in SECRETS:
             if os.environ.get(name):
                 text = text.replace(os.environ[name], f"<{name}>")
         return text
@@ -868,6 +1071,7 @@ COMMANDS = (  # the handlers and Telegram's command menu both come from here, so
     ("memory", show_memory, "খাতায় কী মনে রেখেছি"),
     ("profile", show_profile, "আপনার প্রোফাইল দেখুন"),
     ("mandi", show_mandi, "বাজারদর (নমুনা দাম)"),
+    ("weather", show_weather, "আবহাওয়া ও স্প্রে করার দিন"),
     ("join", join_village, "গ্রামের সঙ্গে যুক্ত হোন"),
     ("lite", toggle_lite, "শুধু লেখা, ভয়েস ছাড়া (কম নেট)"),
     ("forget", ask_forget, "সব তথ্য মুছে ফেলুন"),
@@ -882,6 +1086,14 @@ async def _prepare(app: Application) -> None:
     for entry in state.sync_workers(os.environ.get("WORKER_IDS", "")):
         log.warning("WORKER_IDS: could not use %r. Write telegram_id:join_code, with a code that exists.", entry)
     await _set_menu(app)
+    if weather.demo():
+        log.warning("WEATHER_DEMO=%s: the forecast is made up, and every message says so", weather.demo())
+    app.bot_data["tick"] = asyncio.create_task(_tick(app.bot))
+
+
+async def _stop(app: Application) -> None:
+    if tick := app.bot_data.get("tick"):
+        tick.cancel()
 
 
 async def _set_menu(app: Application) -> None:
@@ -905,7 +1117,7 @@ def main() -> None:
            # Generous limits for slow networks. media_write_timeout is the write limit for sending voice notes.
            .connect_timeout(20).read_timeout(30).write_timeout(30).media_write_timeout(30).pool_timeout(10)
            .get_updates_connect_timeout(20).get_updates_read_timeout(30).get_updates_write_timeout(30)
-           .get_updates_pool_timeout(10).post_init(_prepare).build())
+           .get_updates_pool_timeout(10).post_init(_prepare).post_shutdown(_stop).build())
     private = filters.ChatType.PRIVATE  # never in groups: one farmer, one space
     for name, handler, _ in COMMANDS:
         app.add_handler(CommandHandler(name, handler, private))

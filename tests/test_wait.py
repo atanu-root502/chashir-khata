@@ -145,7 +145,7 @@ def test_after_an_error_message(farmer, monkeypatch):
     assert tidy(Phone(lose=lambda t: t != NETWORK).run(bot.show_profile)) == [WAIT, NETWORK]  # no "async with" there
     assert tidy(Phone(lose=lambda t: t != NETWORK).run(bot.pressed, data="forget:no")) == [WAIT, NETWORK]
     monkeypatch.setattr(bot.advisor, "advise", AsyncMock(side_effect=advisor.GeminiOffline("ConnectError")))
-    assert tidy(Phone(text="পাতায় দাগ").run(bot.heard)) == [WAIT, NETWORK]
+    assert tidy(Phone(text="পাতায় দাগ").run(bot.heard)) == [WAIT, "voice", advisor.fallback(DAY).line(DAY)]  # the safe reply
 
 
 def test_after_the_text_that_replaces_a_failed_voice_note(farmer):

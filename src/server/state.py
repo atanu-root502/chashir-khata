@@ -21,7 +21,8 @@ WORKERS = "CREATE TABLE IF NOT EXISTS workers (telegram_id INTEGER PRIMARY KEY, 
 ADDED = {  # farmers columns that older tables don't have yet
     "lite": "INTEGER NOT NULL DEFAULT 0",
     "tenant_id": "INTEGER", "share_with_worker": "INTEGER NOT NULL DEFAULT 0",
-    "next_due": "TEXT", "next_kind": "TEXT", "storm_alert": "TEXT"}
+    "next_due": "TEXT", "next_kind": "TEXT", "storm_alert": "TEXT",
+    "follow_up_on": "TEXT", "follow_up_spray": "TEXT"}
 TABLE = """CREATE TABLE IF NOT EXISTS farmers (
     telegram_id INTEGER PRIMARY KEY, name TEXT, created_at TEXT NOT NULL, last_seen TEXT NOT NULL,
     consent INTEGER NOT NULL DEFAULT 0, demo_date TEXT, plots TEXT NOT NULL DEFAULT '[]')"""
@@ -119,6 +120,26 @@ def set_next(user_id: int, due: date, kind: str) -> None:
 
 def set_storm_alert(user_id: int, day: date) -> None:
     _set(user_id, "storm_alert", day.isoformat())
+
+
+def set_follow_up(user_id: int, due: date | None, spray_day: date | None = None) -> None:
+    """When the bot asks first how a spray worked, and which spray's day. None cancels it. Never the medicine's name:
+    that is read again from the farmer's own words in memory when the day comes."""
+    _set(user_id, "follow_up_on", due.isoformat() if due else None)
+    _set(user_id, "follow_up_spray", spray_day.isoformat() if spray_day and due else None)
+
+
+def waiting_follow_ups() -> list[dict]:
+    """Farmers with a follow-up still to be sent, who have agreed to be kept. Whether it is due depends on their clock."""
+    return [f for f in consenting() if f["follow_up_on"]]
+
+
+def consenting() -> list[dict]:
+    """Every real farmer who said yes. Made-up farmers are never messaged."""
+    with _db() as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT * FROM farmers WHERE consent=1 AND telegram_id >= 0 ORDER BY telegram_id").fetchall()
+    return [dict(row) | {"plots": json.loads(row["plots"])} for row in rows]
 
 
 # ---- Villages ----
