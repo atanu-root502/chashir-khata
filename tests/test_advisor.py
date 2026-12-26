@@ -147,7 +147,8 @@ def test_unbelievable_plot_sizes_are_refused(size):
 
 
 def test_per_acre_numbers_match_the_label_dose():
-    per_ha = {"brown_spot": 500, "blast": 200, "sheath_blight": 500}  # product per hectare on the label
+    per_ha = {"brown_spot": 500, "blast": 200, "sheath_blight": 500,  # product per hectare on the label
+              "stem_borer": 150, "leaf_folder": 150, "brown_planthopper": 300}
     for key, t in advisor.TREATMENTS.items():
         assert t["per_acre"]["product"] == pytest.approx(per_ha[key] / 2.471, rel=0.02)
 

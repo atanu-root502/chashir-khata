@@ -197,9 +197,9 @@ _NUMBER = r"(?:[0-9০-৯]|এক|দেড়|দুই|দু|আড়াই
 _UNIT = r"(?:মিলি|এমএল|গ্রাম|কেজি|কিলো|লিটার|সিসি|চামচ|ছিপি|ml|gm?|grams?|kg|lit(?:er|re)s?|l|cc|ppm)(?![a-z])"
 AMOUNT = _pattern(rf"{_NUMBER}\s*{_UNIT}")
 CHEMICAL = _pattern(
-    r"[a-z]{3,}(?:azole|strobin|carb|zeb|thrin|phos|mycin|cloprid|azim|fuzate)(?![a-z])|"
+    r"[a-z]{3,}(?:azole|strobin|carb|zeb|thrin|phos|mycin|cloprid|azim|fuzate|traniliprole|metrozine)(?![a-z])|"
     r"কোনাজ[লো]|কোনাজোল|সাইক্লাজ|স্ট্র[বো]|কার্বেন্ডাজিম|ম্যান্?কোজেব|ম্যাঙ্কোজেব|"
-    r"ভ্যালিডা|কাসুগামা|প্রোথিওলেন|মেথ্রিন|ক্লোপ্রিড")
+    r"ভ্যালিডা|কাসুগামা|প্রোথিওলেন|মেথ্রিন|ক্লোপ্রিড|ট্রানিলিপ্রোল|মেট্রোজিন")
 
 _LIST = json.loads(Path(__file__).with_name("banned_pesticides.json").read_text("utf-8"))
 _BANNED = _pattern("|".join([*(rf"(?<![a-z]){re.escape(n)}(?![a-z])" for n in _LIST["banned"] + _LIST["not_for_crops"]),

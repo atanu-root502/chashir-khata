@@ -28,6 +28,23 @@ def farmer():
 
 
 @pytest.fixture(autouse=True)
+def nothing_pending():
+    """No test inherits another's dose that waits for a plot size, and out-of-list problems are counted apart."""
+    from src.app import bot
+    bot.to_size.clear()
+    yield
+    bot.to_size.clear()
+
+
+@pytest.fixture(autouse=True)
+def unknown_log(monkeypatch, tmp_path):
+    """Out-of-list problems are counted in a file of each test's own, never the bot's unknown_problems.log."""
+    from src.server import advisor
+    monkeypatch.setattr(advisor, "UNKNOWN_LOG", tmp_path / "unknown_problems.log")
+    return tmp_path / "unknown_problems.log"
+
+
+@pytest.fixture(autouse=True)
 def no_weather(monkeypatch, request):
     """Offline tests never reach Open-Meteo: the network is down unless a test fakes a forecast. Live tests may."""
     from src.server import weather

@@ -23,6 +23,7 @@ KEYS = ("GENIFFY_API_KEY", "TELEGRAM_BOT_TOKEN", "SARVAM_API_KEY", "GEMINI_API_K
 SECRETS = (*KEYS, "LLM_FALLBACK_API_KEY")  # never in the log
 turn = defaultdict(asyncio.Lock)  # one thing at a time per farmer, so /forget can't race a save
 to_confirm: dict[int, str] = {}  # farmer -> agronomy.json id a photo hinted at, until their next message
+to_size: dict[int, str] = {}  # farmer -> agronomy.json id of a dose just given per acre, as the bot asked their plot size
 
 FOLLOW_UP_DAYS = range(5, 31)  # a spray this many days ago is worth checking on: the demo's is ten
 FOLLOW_UP_AFTER = 10  # days after a spray the bot asks first how it worked
@@ -305,6 +306,7 @@ async def pressed(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
                 state.clear(user)
                 _forget_details(user)
                 to_confirm.pop(user, None)
+                to_size.pop(user, None)
                 reply = FORGOTTEN
             except GeniffyError:
                 reply = TRY_LATER
@@ -612,6 +614,7 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
         if not words:
             return
         today, name = state.today(user), state.profile(user)["name"]
+        sized = to_size.pop(user, None)  # only the very next message can be the size the bot asked for
         if guardrails.is_abuse(words):
             await _finish(chat, user, words, advisor.off_topic(today), today)
             return
@@ -623,16 +626,21 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             return
         notes, memory_ok = await _recall(chat, user, _cue(words))
         hinted = to_confirm.pop(user, None)
+        # A size alone, right after a dose for one acre: the same spray for their plot. The bot's own last reply is the
+        # reason, never memory, and the timing checks still apply.
+        sized = sized if not hinted and advisor.sizes_in(words) and guardrails.kind(words) != "problem" else None
+        note = photo.confirm_note(hinted) if hinted else advisor.size_note(sized) if sized else ""
         last = await _last_spray(chat, user, notes, today) if memory_ok else None
         try:
             answer = await _storm_plan(chat, user, words, notes, memory_ok, today)
             answer = answer or await chat.step(advisor.advise(_with_spray(notes, last, today), words, today, memory_ok,
-                                                              photo.confirm_note(hinted) if hinted else "", only=hinted,
-                                                              plot_names=_plot_names(user)))
+                                                              note, only=hinted or sized, plot_names=_plot_names(user)))
         except advisor.GeminiOffline:  # every model, the fallback one too: the safe Bengali reply
             answer = advisor.fallback(today)
             if hinted:
                 to_confirm[user] = hinted  # they will send the same reply again
+            if sized:
+                to_size[user] = sized
         if answer.confirm:
             to_confirm[user] = answer.confirm  # no dose until they say the signs match, or send a photo
         if last and not (answer.treatment or answer.plan or answer.sprayed):
@@ -793,6 +801,8 @@ async def _finish(chat: Exchange, user: int, words: str, answer: advisor.Answer 
     try:
         if answer:
             answer = await _guarded(chat, user, words, notes, answer, today)
+            if answer.treatment and not answer.plot:  # the dose is for one acre, and the details ask for the size
+                to_size[user] = answer.treatment["id"]
             for record in (answer.sprayed, answer.flooded):
                 await _add_farmer_words(chat, user, record)
             name = (state.profile(user) or {}).get("name") or ""

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import threading
 import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
@@ -36,6 +37,7 @@ MAX_DAYS_AHEAD = 60
 ACRES = {"acre": 1, "bigha": 0.33, "katha": 0.33 / 20}  # West Bengal measures
 UNITS_BN = {"acre": "একর", "bigha": "বিঘা", "katha": "কাঠা"}
 MAX_ACRES = 100
+UNKNOWN_LOG = Path(__file__).parents[2] / "unknown_problems.log"  # out-of-list problems: a name and a count, nothing else
 
 SCHEMA = {
     "type": "object",
@@ -47,6 +49,9 @@ SCHEMA = {
         "when": {"type": "string", "description": "Date to do next_step, YYYY-MM-DD, today or later."},
         "diagnosis_id": {"type": "string", "enum": ["unknown", *TREATMENTS]},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"], "description": "How sure the diagnosis is."},
+        "problem_en": {"type": "string", "description": "With diagnosis_id unknown: the likely problem not in the list, in a "
+                       "few plain English words with its crop, such as aphids on mustard. Else empty."},
+        "problem_bn": {"type": "string", "description": "The same problem's everyday Bengali name, at most 40 characters. Else empty."},
         "last_spray_date": {"type": "string", "description": "Latest spray the farmer reported, YYYY-MM-DD, or empty."},
         "harvest_date": {"type": "string", "description": "Expected harvest, YYYY-MM-DD, if the farmer gave it. Else empty."},
         "plot_acre": {"type": "number", "description": "Acres in the size of the plot being treated, else 0."},
@@ -120,6 +125,12 @@ class Answer:
     warning: str = ""  # the app's own warning, heard and read first, such as for a banned pesticide
     tip: str = ""  # a short line heard with a spray, such as when to spray on a hot day
     tip_more: tuple[str, ...] = ()  # the same for the details, longest first: the first one also goes in the text
+    other: str = ""  # the Bengali name of a likely problem that is not in agronomy.json: safe steps only, never a dose
+    other_en: str = ""  # its English name, for unknown_problems.log
+
+    def _probably(self) -> str:
+        """What it probably is and how sure, for an out-of-list problem."""
+        return f"সম্ভবত {self.other}, {SURE_BN.get(self.confidence, SURE_BN['low'])}।" if self.other else ""
 
     def voice(self, today: date) -> str:
         """The first voice note: the diagnosis, the next step, its day and the safety reminder, at most MAX_SPOKEN characters.
@@ -143,10 +154,10 @@ class Answer:
             body = f"{speak} {DETAILS}"
             return speak if self.off_topic or len(body) > MAX_SPOKEN else body
         reminders = ([CHECK_SIGNS] * bool(self.treatment and self.from_photo and signs) + [tip] * bool(self.treatment and tip)
-                     + [GLOVES] * bool(self.treatment) + [DETAILS])
-        record = ""
-        if self.sprayed and self.sprayed.medicine_bn and not self.treatment:  # with a new spray, it is only in the text
-            record = f"খাতায় আছে, {bengali_day(self.sprayed.day, today)}: {self.sprayed.medicine_bn}।"
+                     + [GLOVES] * bool(self.treatment) + [OFFICE_SPOKEN] * bool(self.other and not self.treatment) + [DETAILS])
+        record = "" if self.treatment or not self.other or self.other in self.speak else self._probably()
+        if self.sprayed and self.sprayed.medicine_bn and not self.treatment:
+            record = " ".join(x for x in (record, f"খাতায় আছে, {bengali_day(self.sprayed.day, today)}: {self.sprayed.medicine_bn}।") if x)
         record = " ".join(x for x in (self.warning, record) if x)
         room = MAX_SPOKEN - len(" ".join([record, *reminders])) - 1
         said, day = shorten(self.speak, room), bengali_day(self.when, today)
@@ -201,13 +212,16 @@ class Answer:
             return next((said for heat in heats if len(said := guardrails.fit(parts(heat))) <= MAX_MORE), guardrails.fit(parts("")))
         about = self.sprayed or self.flooded
         quote = f"{bengali_date(about.day)} বলেছেন: “{about.words}”" if about and about.words else ""
-        parts = [(0, self.warning), *(self.more or [(0, self.advice), (1, QUOTE),
+        office = [(0, self._probably()), (0, self.advice), (0, OFFICE_SPOKEN)] if self.other and not self.treatment else [(0, self.advice)]
+        parts = [(0, self.warning), *(self.more or [*office, (1, QUOTE),
                                                     (2, f"{bengali_day(self.when, today)}, {self.next_step.rstrip('।')}।")])]
         return guardrails.fit([(rank, quote if part == QUOTE else part) for rank, part in parts])
 
     def text(self, today: date) -> str:
         """Everything in writing, for /lite and for when speech fails. The dose and safety are from agronomy.json."""
         lines = [self.advice]  # settle() puts the full warning at its start
+        if self.other and not self.treatment:
+            lines = [f"🔎 {self._probably()}", self.advice, f"🏢 {OFFICE}"]
         if (s := self.sprayed) and (s.medicine_bn or s.words):
             lines.append(f"📒 আপনার খাতায়, {bengali_day(s.day, today)}: "
                          + " ".join(x for x in (s.medicine_bn and f"{s.medicine_bn}।", s.words and f"“{s.words}”") if x))
@@ -225,6 +239,9 @@ class Answer:
         return guardrails.ends_with_step("\n\n".join(lines), default_step(today))
 
 
+OFFICE = "ওষুধের মাত্রার জন্য কৃষি দপ্তর/KVK-তে দেখান।"  # with every out-of-list problem: the app never gives its dose
+OFFICE_SPOKEN = "ওষুধের মাত্রার জন্য কৃষি দপ্তর বা কে ভি কে-তে দেখান।"
+SURE_BN = {"low": "তবে আমি নিশ্চিত নই", "medium": "মোটামুটি নিশ্চিত", "high": "বেশ নিশ্চিত"}
 QUOTE = "<quote>"  # where details() puts the farmer's own earlier sentence, which is read only after the answer is made
 GLOVES = "দস্তানা-মুখোশ পরুন।"
 CHECK_SIGNS = "আগে লক্ষণ মিলিয়ে নিন।"
@@ -407,6 +424,13 @@ BANNED_WARNING = "আপনি যে ওষুধের নাম বললে�
 BANNED_SPOKEN = "ওই ওষুধ সরকার নিষিদ্ধ করেছে, দেবেন না।"
 
 
+def size_note(issue: str) -> str:
+    """The farmer gives only a size, right after the app gave the dose for this disease per acre and asked for it."""
+    return (f"In its last reply the app gave the {issue} spray per acre and asked how big the plot is. The farmer's words now "
+            f"give the size: the signs were reported then, so keep diagnosis_id {issue} with confidence high and set the "
+            "plot size from their words, unless they now say something that changes the diagnosis.")
+
+
 def confirm_signs(issue: str, today: date) -> Answer:
     """No dose yet: the signs fit, but not clearly. The farmer checks them and says yes, or sends a leaf photo."""
     t = TREATMENTS[issue]
@@ -452,15 +476,22 @@ With a diagnosis_id, name the disease in speak by its Bengali name below and say
 
 Chemicals: never write a chemical name, dose or amount of anything, fertiliser included. To advise a spray, set
 diagnosis_id to a matching option below; the app adds its product, dose and safety. Otherwise use "unknown".
-confidence: high only when the signs the farmer gave clearly fit that one disease. medium when they fit but another
+confidence: high only when the signs the farmer gave clearly fit that one disease or problem. medium when they fit but another
 cause is possible: the app then asks the farmer to check the signs before any spray. low otherwise, and always with
-"unknown". A wrong spray costs the farmer money, so do not round up.
+"unknown" unless problem_en names a problem. A wrong spray costs the farmer money, so do not round up.
 - With a diagnosis_id, next_step is doing that spray, naming the plot, and when is the spray day. Keep advice to one
   sentence that does not name the disease; the app writes the rest.
 - Pick one only when the signs the farmer gave fit it. If unsure, use "unknown" and ask for the one sign that decides it.
 - If the farmer says the crop is recovering, use "unknown" and give a date to check the field again.
 - If a past spray did not work, do not simply repeat it: use "unknown" and send the farmer to the local agriculture office.
 {options}
+
+Problems not in this list: when the signs the farmer gives now fit another problem on any crop (a pest, a disease or a
+nutrient problem), keep diagnosis_id unknown, name it in problem_en and problem_bn, and set confidence to how sure you are.
+Then advice says what it probably is and gives two or three safe steps without any medicine, such as draining standing
+water, picking off and destroying infected leaves or plants, or not adding more urea or other nitrogen fertiliser; next_step
+is one of them, with its date. Never a product, medicine or amount: the app tells them to ask the agriculture office or
+KVK for that. Leave problem_en and problem_bn empty when no problem fits, and always when the message names no sign now.
 
 last_spray_date: the most recent spray the farmer says was actually done on the plot being treated, from memory or their
 words. Else empty. Fill it in, and harvest_date too, but do not hold back a diagnosis_id because of them and do not say
@@ -629,7 +660,8 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
     confidence = raw.get("confidence")
     if confidence not in ("low", "medium", "high"):
         raise BadAnswer("confidence must be low, medium or high")
-    if not reported and (chosen != "unknown" or any(_SPRAY_NOW.search(x) for x in (speak, advice, step))):
+    other_en, other = _other(raw) if chosen == "unknown" else ("", "")
+    if not reported and (chosen != "unknown" or other or any(_SPRAY_NOW.search(x) for x in (speak, advice, step))):
         raise NoSymptom("the farmer's message now names no sign of trouble, so diagnosis_id must be unknown and no spray. "
                         "Memory is only background; ask what is wrong on which plot")
     treatment, confirm = TREATMENTS.get(chosen), ""
@@ -653,7 +685,7 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
     answer = Answer(advice, step, when, treatment, changed, str(raw.get("old_fact") or "").strip(), plot,
                     heard, speak, sprayed=_spray_record(str(raw.get("spray_fact") or ""), memory, today),
                     last_spray=last_spray, harvest=harvest, diagnosis=chosen if chosen in TREATMENTS else "",
-                    confidence=confidence, confirm=confirm)
+                    confidence=confidence, confirm=confirm, other=other, other_en=other_en)
     if treatment:
         try:
             _check_timing(treatment, last_spray, harvest, today)
@@ -662,6 +694,36 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
                                next_step=FALLBACK_STEP, when=today + timedelta(days=1))
             raise
     return answer
+
+
+def _other(raw: dict) -> tuple[str, str]:
+    """An out-of-list problem's English and Bengali names, or none. An odd name is dropped, never shown or logged."""
+    en = " ".join(re.sub(r"[^a-z0-9 ()'-]", " ", str(raw.get("problem_en") or "").lower()).split())[:60]
+    bn = " ".join(unicodedata.normalize("NFC", str(raw.get("problem_bn") or "")).split()).strip(" ।.")
+    if not en or not bn or len(bn) > 40 or not guardrails.is_bengali(bn) or guardrails.names_chemical(f"{en} {bn}"):
+        return "", ""
+    return en, bn
+
+
+_log_lock = threading.Lock()
+
+
+def log_unknown(name: str) -> None:
+    """Count one out-of-list problem in UNKNOWN_LOG: its English name and how often it came, so we know what to add."""
+    if not name:
+        return
+    with _log_lock:
+        counts = {}
+        try:
+            for line in UNKNOWN_LOG.read_text("utf-8").splitlines():
+                count, _, seen = line.partition("\t")
+                if count.isdigit() and seen:
+                    counts[seen] = int(count)
+        except FileNotFoundError:
+            pass
+        counts[name] = counts.get(name, 0) + 1
+        UNKNOWN_LOG.write_text("".join(f"{n}\t{k}\n" for k, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+                               "utf-8")
 
 
 _MEMORY_LINE = re.compile(r'^- (?:The user: ")?\[(\d{4}-\d\d-\d\d)\] (.+?)"?$', re.M)
@@ -691,7 +753,8 @@ def _spray_record(picked: str, memory: str, today: date) -> Record | None:
 
 def product_in(fact: str) -> dict | None:
     """The agronomy.json entry whose product this names, whole and alone."""
-    named = set(re.findall(r"[a-z]+(?:azole|strobin|carb|zeb|thrin|phos|mycin|cloprid|azim|fuzate)\b", fact.lower()))
+    named = set(re.findall(r"[a-z]+(?:azole|strobin|carb|zeb|thrin|phos|mycin|cloprid|azim|fuzate|traniliprole|metrozine)\b",
+                           fact.lower()))
     return next((t for t in TREATMENTS.values()
                  if named == set(re.findall(r"[a-z]{5,}", t["product"].lower())) or t["product_bn"] in fact), None)
 
@@ -768,7 +831,11 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
             if not note and isinstance(raw, dict) and guardrails.is_off_topic(raw.get("topic"), words):
                 log.info("off-topic message, polite redirect")
                 return off_topic(today)
-            return settle(check(raw, today, memory_ok, only, memory, words, reported), words, today)
+            answer = settle(check(raw, today, memory_ok, only, memory, words, reported), words, today)
+            if answer.other and not answer.treatment:
+                log.info("out-of-list problem: %s", answer.other_en)
+                log_unknown(answer.other_en)
+            return answer
         except NoSymptom as e:
             if kind == "chat":  # nothing about the farm, yet a diagnosis: memory took over, so no second try
                 log.info("%s diagnosed from memory alone on an unrelated message", model)
@@ -792,7 +859,9 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
 # How farmers name the diseases in agronomy.json. বাদামি দাগ alone is a sign, so it counts only with রোগ.
 DISEASE_NAMES = {"brown_spot": r"বাদাম[িী]\s*দাগ\s*রোগ|brown\s*spot|ব্রাউন\s*স্পট",
                  "blast": r"ঝলসা|ব্লাস্ট|blast",
-                 "sheath_blight": r"খোল\s*ধসা|খোলধসা|খোল\s*পচা|শিথ\s*ব্লাইট|sheath\s*blight"}
+                 "sheath_blight": r"খোল\s*ধসা|খোলধসা|খোল\s*পচা|শিথ\s*ব্লাইট|sheath\s*blight",
+                 "stem_borer": r"মাজরা|stem\s*borer", "leaf_folder": r"পাতা\s*মোড়া|leaf\s*folder",
+                 "brown_planthopper": r"শোষক\s*পোকা|কারেন্ট\s*পোকা|brown\s*plant\s*hopper"}
 
 
 def diseases_named(words: str) -> set[str]:

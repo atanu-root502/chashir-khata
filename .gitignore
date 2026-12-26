@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 *.sqlite3*
 .claude/settings.local.json
+unknown_problems.log

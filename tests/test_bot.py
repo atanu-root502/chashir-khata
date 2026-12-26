@@ -72,6 +72,7 @@ def press(data, **errors):
 def fresh_locks(monkeypatch):
     bot.turn.clear()  # each asyncio.run has its own event loop
     bot.to_confirm.clear()
+    bot.to_size.clear()
     bot.kept.clear()
     monkeypatch.setattr(bot, "RETRY_WAIT", 0)
 
