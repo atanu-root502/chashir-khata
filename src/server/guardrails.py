@@ -33,8 +33,8 @@ MAX_ALERT = 100  # characters a worker may add to an alert, so that farmers can 
 ALERT_REFUSED = ("সতর্কবার্তাটা পাঠাইনি। বাংলায়, ১০০ অক্ষরের মধ্যে লিখুন। ওষুধের নাম, মাত্রা বা খারাপ কথা রাখা যাবে না।")
 
 TEXT_TOO_LONG = "লেখাটা খুব বড়। ৫০০ অক্ষরের মধ্যে ছোট করে লিখুন।"
-REDIRECT = "মাফ করবেন, আমি শুধু চাষবাসের ব্যাপারে সাহায্য করতে পারি।"
-REDIRECT_STEP = "আপনার জমি, ফসল বা রোগের কথা বলুন"
+REDIRECT = "আমি চাষবাসের কথাই ভালো বলতে পারি।"
+REDIRECT_STEP = "আপনার ক্ষেতে এখন কী হচ্ছে, বলুন"
 
 
 def may_process(user_id: int) -> bool:
@@ -128,11 +128,6 @@ def is_abuse(words: str) -> bool:
     return bool(_ABUSE.search(_nfc(words))) and not _about_farm(words)
 
 
-def is_off_topic(topic: str, words: str) -> bool:
-    """Gemini names the topic, but words that mention the farm are never turned away."""
-    return topic in ("other", "abusive") and not _about_farm(words)
-
-
 def _about_farm(words: str) -> bool:
     return bool(_FARM.search(_nfc(words)))
 
@@ -175,6 +170,24 @@ def is_greeting(words: str) -> bool:
 
 def asks_name(words: str) -> bool:
     return bool(_ASKS_NAME.search(_nfc(words)))
+
+
+_FERTILISER = _pattern(r"(?<![\u0980-\u09ff])সার(?:ের|ে|টা)?(?![\u0980-\u09ff])|ইউরিয়া|ডি\s*এ\s*পি|পটাশ|ফসফেট|জৈব\s*সার|"
+                       r"\b(?:urea|dap|potash|fertili[sz]ers?|npk)\b")
+
+
+def about_fertiliser(text: str) -> bool:
+    return bool(_FERTILISER.search(_nfc(text)))
+
+
+# A dose: an amount of something to mix or spray. Not rain in millimetres or wind in kilometres.
+_DOSE = _pattern(r"(?:[0-9০-৯]|এক|দেড়|দুই|দু|আড়াই|তিন|চার|পাঁচ|ছয়|সাত|আট|নয়|দশ|বিশ|পঞ্চাশ|একশো?|দুশো|আধ|আধা|হাফ)\s*"
+                 r"(?:মিলি(?!মিটার)|এমএল|গ্রাম|কেজি|কিলো(?!মিটার)|লিটার|সিসি|চামচ|ছিপি|ml|gm?|grams?|kg|lit(?:er|re)s?|cc)(?![a-z])")
+
+
+def has_dose(text: str) -> bool:
+    """An amount to mix or spray, outside the farmer's own quoted words. Only an agronomy.json spray may have one."""
+    return bool(_DOSE.search(re.sub(r"“[^”]*”", "", _nfc(text))))
 
 
 def worker_text(text: str) -> str | None:

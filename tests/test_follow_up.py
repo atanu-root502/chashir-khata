@@ -20,7 +20,7 @@ DAY10 = DAY0 + timedelta(days=10)
 T = advisor.TREATMENTS
 SIGNS = "আমার নদীর ধারের দুই বিঘা জমিতে স্বর্ণ ধান। পাতায় ছোট গোল তিলের মতো বাদামি দাগ, মাঝখানটা ধূসর, চারপাশে হলুদ।"
 SPRAYED = "আজ নদীর ধারের জমিতে অ্যাজক্সিস্ট্রবিন আর ট্রাইসাইক্লাজোল মেশানো ওষুধ স্প্রে করেছি।"
-BASE = {"topic": "farming", "last_spray_date": "", "harvest_date": "", "plot_acre": 0, "plot_bigha": 0, "plot_katha": 0,
+BASE = {"intent": "crop_problem", "last_spray_date": "", "harvest_date": "", "plot_acre": 0, "plot_bigha": 0, "plot_katha": 0,
         "changed": "none", "old_fact": "", "spray_fact": "", "plots_heard": []}
 SPOT = BASE | {"advice": "আজই ব্যবস্থা নিন।", "speak": "বাদামি দাগ রোগ মনে হচ্ছে। আজ স্প্রে করুন।", "plot_bigha": 2,
                "next_step": "নদীর ধারের জমিতে স্প্রে করুন", "when": "2026-09-10", "diagnosis_id": "brown_spot", "confidence": "high"}

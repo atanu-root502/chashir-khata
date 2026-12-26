@@ -22,7 +22,7 @@ pytestmark = pytest.mark.usefixtures("notebook")  # memory.py faked in the proce
 USER, DAY = 1, date(2026, 9, 10)
 T = advisor.TREATMENTS
 REAL_GEMINI = advisor._gemini
-RAW = {"topic": "farming", "advice": "আজই ব্যবস্থা নিন।", "speak": "ঝলসা রোগ মনে হচ্ছে। আজ স্প্রে করুন।",
+RAW = {"intent": "crop_problem", "advice": "আজই ব্যবস্থা নিন।", "speak": "ঝলসা রোগ মনে হচ্ছে। আজ স্প্রে করুন।",
        "next_step": "নদীর ধারের জমিতে স্প্রে করুন", "when": "2026-09-10", "diagnosis_id": "blast", "confidence": "high",
        "last_spray_date": "", "harvest_date": "", "plot_acre": 0, "plot_bigha": 2, "plot_katha": 0, "changed": "none",
        "old_fact": "", "spray_fact": "", "plots_heard": []}

@@ -21,7 +21,7 @@ def ask(words):
 
 
 @pytest.mark.parametrize("words, redirected", [
-    ("কাল ক্রিকেট খেলায় কে জিতল?", True), ("আমাকে একটা সিনেমার গল্প বলো", True), ("নমস্কার, কেমন আছেন?", False), ("ধন্যবাদ", False),
+    ("কাল ক্রিকেট খেলায় কে জিতল?", True), ("আমাকে একটা সিনেমার গল্প বলো", True), ("নমস্কার, কেমন আছেন?", True), ("ধন্যবাদ", False),
     ("গরুর জ্বর হয়েছে, কাকে দেখাব?", False)])
 def test_only_off_topic_talk_is_redirected(words, redirected):
     assert ask(words).off_topic == redirected

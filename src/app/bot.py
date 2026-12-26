@@ -106,6 +106,14 @@ class Reply:
 
 
 def _reply(answer: advisor.Answer, name: str, today: date) -> Reply:
+    reply = _replied(answer, name, today)
+    if not answer.treatment and any(guardrails.has_dose(x) for x in (reply.spoken, reply.full, reply.more)):
+        log.error("a reply without an agronomy.json spray had an amount in it, so the safe reply went instead")
+        return _replied(advisor.fallback(today), name, today)
+    return reply
+
+
+def _replied(answer: advisor.Answer, name: str, today: date) -> Reply:
     return Reply(answer.voice(today), answer.line(today), f"{name}, {answer.text(today)}" if name else answer.text(today),
                  "" if answer.off_topic else answer.details(today), answer.card(today),
                  answer.treatment["product"] if answer.treatment else "")
@@ -620,10 +628,6 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             return
         if (name is None or _about_name(words)) and await _hear_name(chat, user, words, name, today):
             return
-        if guardrails.is_greeting(words):  # before memory is read, so nothing recalled can turn it into a diagnosis
-            why = "name" if guardrails.asks_name(words) else "greeting"
-            await _finish(chat, user, words, advisor.ask_plot(today, why), today)
-            return
         notes, memory_ok = await _recall(chat, user, _cue(words))
         hinted = to_confirm.pop(user, None)
         # A size alone, right after a dose for one acre: the same spray for their plot. The bot's own last reply is the
@@ -636,14 +640,20 @@ async def heard(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             answer = answer or await chat.step(advisor.advise(_with_spray(notes, last, today), words, today, memory_ok,
                                                               note, only=hinted or sized, plot_names=_plot_names(user)))
         except advisor.GeminiOffline:  # every model, the fallback one too: the safe Bengali reply
-            answer = advisor.fallback(today)
+            answer = (advisor.ask_plot(today, "name" if guardrails.asks_name(words) else "greeting")
+                      if guardrails.is_greeting(words) else advisor.fallback(today))
             if hinted:
                 to_confirm[user] = hinted  # they will send the same reply again
             if sized:
                 to_size[user] = sized
+        if answer.intent == "weather":  # the same forecast as /weather, for the real day
+            fc = await chat.step(weather.forecast(weather.place_for(user), live=True))
+            answer = weather.answer(fc, datetime.now(state.INDIA).date(), today)
+        elif answer.intent == "market":
+            answer = mandi.answer(words, today)
         if answer.confirm:
             to_confirm[user] = answer.confirm  # no dose until they say the signs match, or send a photo
-        if last and not (answer.treatment or answer.plan or answer.sprayed):
+        if last and not (answer.treatment or answer.plan or answer.sprayed or answer.whole):
             answer.sprayed = _spray_record(last)  # code names the medicine and the day, from the farmer's own words
         await _finish(chat, user, words, answer, today, notes)
 

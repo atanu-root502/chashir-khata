@@ -285,6 +285,23 @@ def spoken(fc: Forecast | None, today: date) -> str:
     return f"{DEMO_MARK if fc.demo else ''}আজ {fc.place.in_bn} {rain}, {wind}, {temperature}। {verdict}"
 
 
+def answer(fc: Forecast | None, today: date, asked: date | None = None) -> advisor.Answer:
+    """A weather question in the chat: what /weather says, as one reply with a voice note, details and a dated step.
+    today is the real day, as for /weather; asked is the farmer's own day (the demo clock), for when to ask again."""
+    days = ahead(fc, today)
+    if not days:
+        said = "আবহাওয়ার খবর এখন পাওয়া গেল না। একটু পরে আবার জিজ্ঞেস করুন।"
+        return advisor.Answer(said, "আবহাওয়ার কথা আবার জিজ্ঞেস করুন", (asked or today) + timedelta(days=1), speak=said,
+                              whole=True, intent="weather")
+    good = [d for d in days if d.sprayable()]
+    spray_days = ", ".join(advisor.bengali_date(d.day) for d in good) or "কোনো দিন নয়"
+    step, when = (("স্প্রে দরকার হলে এই দিনে করুন", good[0].day) if good
+                  else ("আবহাওয়ার কথা আবার জিজ্ঞেস করুন", today + timedelta(days=1)))
+    said = spoken(fc, today)
+    return advisor.Answer(card(fc, today).rsplit("\n\n👉", 1)[0], step, when, speak=said, whole=True, intent="weather",
+                          more=[(0, said), (0, f"সামনের {advisor.bengali_number(len(days))} দিনে স্প্রে করার মতো দিন: {spray_days}।")])
+
+
 def card(fc: Forecast | None, today: date) -> str:
     """A legend, one short line per day from today, the days fit for spraying, and one dated next step."""
     days = ahead(fc, today)

@@ -50,6 +50,17 @@ def table() -> str:
     return "\n\n".join(lines)
 
 
+def answer(words: str, today: date) -> advisor.Answer:
+    """A price question in the chat: the sample table to read, one crop's best sample price to hear. Always marked sample."""
+    crop = next((c for c, name in CROPS.items() if name in words or c in words.lower()), "paddy")
+    rows = [m for m in prices() if m.crop == crop]
+    best = max(rows, key=lambda m: m.now)
+    speak = (f"নমুনা দাম, আসল নয়: {CROPS[crop]} {best.mandi} মান্ডিতে {advisor.bengali_number(best.now)} টাকা কুইন্টাল। "
+             "বেচার আগে আসল দাম জেনে নিন।")
+    more = [(0, SPOKEN_SAMPLE), *((1, f"{CROPS[crop]}, {m.mandi}: {advisor.bengali_number(m.now)} {BOOK['unit_bn']}।") for m in rows)]
+    return advisor.Answer(table(), STEP, today, speak=speak, whole=True, more=more, intent="market")
+
+
 def alert(moves: list[Move], village: str, today: date) -> advisor.Answer:
     """What a farmer gets. moves are only for crops they grow."""
     rows = [f"• {CROPS[m.crop]}, {m.mandi}: {advisor.bengali_number(m.previous)} থেকে {advisor.bengali_number(m.now)}, {m.change}" for m in moves]

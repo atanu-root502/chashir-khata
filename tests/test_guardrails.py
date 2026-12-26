@@ -195,9 +195,8 @@ def test_the_farmers_words_always_reach_gemini_inside_their_own_tags(monkeypatch
         assert sent and all("<farmer_words>\nঝড় WORDS\n</farmer_words>" in user and guardrails.WORDS_RULE in system for system, user in sent)
 
 
-@pytest.mark.parametrize("topic", ["other", "abusive"])
-def test_off_topic_messages_get_a_polite_redirect_and_are_not_stored(gemini, topic):
-    gemini.reply = gemini.reply | {"topic": topic, "advice": "ভারত জিতেছে।"}
+def test_off_topic_messages_get_a_polite_redirect_and_are_not_stored(gemini):
+    gemini.reply = gemini.reply | {"intent": "other", "advice": "ভারত জিতেছে।"}
     m = send(message("কাল ক্রিকেট খেলায় কে জিতল?"))
     said = bot.speech.speak.await_args.args[0]
     assert texts(m)[0].startswith(f"👉 {guardrails.REDIRECT_STEP} — ") and STEP.search(texts(m)[0]) and "জিতেছে" not in said
@@ -213,14 +212,14 @@ def test_abuse_is_redirected_without_asking_gemini_but_an_angry_farmer_is_helped
 
 
 def test_words_about_the_farm_are_never_turned_away(gemini):
-    gemini.reply = gemini.reply | {"topic": "other"}
+    gemini.reply = gemini.reply | {"intent": "other"}
     assert tap(send(message("আমার জমির দাম কত হবে?"))).startswith(GOOD["advice"])
 
 
 # ---- Output ----
 
 @pytest.mark.parametrize("change", [{"advice": None}, {"advice": 5}, {"plot_bigha": "2"}, {"plot_bigha": True}, {"diagnosis_id": "ddt", "confidence": "high"},
-                                    {"plots_heard": {}}, {"plots_heard": [{"name": "ক"}]}, {"topic": "cricket"}, "missing", "list"])
+                                    {"plots_heard": {}}, {"plots_heard": [{"name": "ক"}]}, {"intent": "cricket"}, "missing", "list"])
 def test_json_that_does_not_fit_the_schema_is_refused(monkeypatch, change):
     raw = [GOOD] if change == "list" else {k: v for k, v in GOOD.items() if k != "speak"} if change == "missing" else GOOD | change
     guardrails.validate(GOOD, advisor.SCHEMA)

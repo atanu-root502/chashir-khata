@@ -38,12 +38,12 @@ def nothing_advised(m, words, notebook):
 
 
 @pytest.mark.parametrize("words", GREETINGS)
-def test_a_greeting_is_answered_by_code_without_memory_or_gemini(remembered, notebook, words):
-    asked, reads = len(remembered.asked), len(notebook.calls)
+def test_a_greeting_gets_codes_own_short_reply_even_when_gemini_diagnoses_from_memory(remembered, notebook, words):
+    asked = len(remembered.asked)
     m = say(words)
     nothing_advised(m, words, notebook)
-    assert len(remembered.asked) == asked and len(notebook.calls) == reads  # memory was not even read
-    assert spoken().startswith("সুশীল, ") and "কোন জমিতে কী সমস্যা" in spoken()
+    assert len(remembered.asked) == asked + 1  # routed by Gemini, answered by code
+    assert spoken().startswith("সুশীল, ") and advisor.ASK_PLOT_STEP in spoken()
 
 
 @pytest.mark.parametrize("words", UNRELATED)
@@ -64,7 +64,7 @@ def test_an_unrelated_message_gets_no_spray_order_without_a_diagnosis_either(rem
 def test_a_farm_question_without_a_sign_gets_no_dose_but_is_kept(remembered, notebook):
     m = say("ধান কেমন আছে?")
     assert not any(t.startswith("🏪") for t in written(m)) and "স্প্রে" not in spoken()
-    assert "কোন জমিতে কী সমস্যা" in spoken()
+    assert advisor.ASK_PLOT_STEP in spoken()
     assert any(c[0] == "remember" and "ধান কেমন আছে?" in c for c in notebook.calls)  # about the farm, so kept
 
 

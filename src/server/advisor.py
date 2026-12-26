@@ -42,7 +42,8 @@ UNKNOWN_LOG = Path(__file__).parents[2] / "unknown_problems.log"  # out-of-list 
 SCHEMA = {
     "type": "object",
     "properties": {
-        "topic": {"type": "string", "enum": ["farming", "other", "abusive"], "description": "What the message is about."},
+        "intent": {"type": "string", "enum": ["crop_problem", "farm_question", "weather", "market", "scheme", "greeting", "other"],
+                   "description": "What the farmer's message is, by the rules in the instructions."},
         "advice": {"type": "string", "description": "1-3 short Bengali sentences to read. No chemical names or doses."},
         "speak": {"type": "string", "description": "At most 2 short Bengali sentences to hear, 80 characters in all, never over 150."},
         "next_step": {"type": "string", "description": "Exactly one action, in Bengali, without its date."},
@@ -67,7 +68,7 @@ SCHEMA = {
                             "crop": {"type": "string", "description": "Crop on it now, in Bengali, or empty."}},
                             "required": ["name", "acre", "bigha", "katha", "crop"]}},
     },
-    "required": ["topic", "advice", "speak", "next_step", "when", "diagnosis_id", "confidence", "last_spray_date", "harvest_date",
+    "required": ["intent", "advice", "speak", "next_step", "when", "diagnosis_id", "confidence", "last_spray_date", "harvest_date",
                  "plot_acre", "plot_bigha", "plot_katha", "changed", "old_fact", "spray_fact", "plots_heard"],
 }
 
@@ -127,6 +128,9 @@ class Answer:
     tip_more: tuple[str, ...] = ()  # the same for the details, longest first: the first one also goes in the text
     other: str = ""  # the Bengali name of a likely problem that is not in agronomy.json: safe steps only, never a dose
     other_en: str = ""  # its English name, for unknown_problems.log
+    intent: str = ""  # what the message was routed as: crop_problem, farm_question, weather, market, scheme or greeting
+    remind: tuple[str, ...] = ()  # the app's own lines heard after a reply without a spray, most important first, such
+    # as to ask the KVK or test the soil. They are always in the details and the text too.
 
     def _probably(self) -> str:
         """What it probably is and how sure, for an out-of-list problem."""
@@ -139,8 +143,13 @@ class Answer:
         these give way in turn: the tip (always in the details), the date beside আজ or আগামীকাল (it is on the 👉 line),
         the reminder to check the signs (in the details for a photo), and last the disease's name.
         """
-        if not self.treatment:
-            return self._voice(today)
+        if not self.treatment:  # the answer first: a reminder joins only while all of it still fits, except that the
+            # KVK line of an out-of-list problem is always heard: then the answer gives way, as the details have it whole
+            whole, least = shorten(self.speak, MAX_SPOKEN * 10), int(OFFICE_SPOKEN in self.remind[:1])
+            for n in range(len(self.remind), least, -1):
+                if shorten(self.speak, self._room(today, self.remind[:n])) == whole:
+                    return self._voice(today, remind=self.remind[:n])
+            return self._voice(today, remind=self.remind[:least])
         for tip, short_day, signs, disease in ((self.tip, False, True, True), ("", False, True, True), ("", True, True, True),
                                               ("", True, False, True), ("", True, False, False)):
             heard = self._voice(today, tip, short_day, signs, disease)
@@ -148,17 +157,28 @@ class Answer:
                 return heard
         return heard
 
-    def _voice(self, today: date, tip: str = "", short_day: bool = False, signs: bool = True, disease: bool = True) -> str:
+    def _record(self, today: date) -> str:
+        """What is heard before the answer: a warning, what it probably is, and a past spray from the farmer's diary."""
+        record = "" if self.treatment or not self.other or self.other in self.speak else self._probably()
+        if self.sprayed and self.sprayed.medicine_bn and not self.treatment:
+            record = " ".join(x for x in (record, f"খাতায় আছে, {bengali_day(self.sprayed.day, today)}: {self.sprayed.medicine_bn}।") if x)
+        return " ".join(x for x in (self.warning, record) if x)
+
+    def _reminders(self, tip: str = "", signs: bool = True, remind: tuple[str, ...] = ()) -> list[str]:
+        return ([CHECK_SIGNS] * bool(self.treatment and self.from_photo and signs) + [tip] * bool(self.treatment and tip)
+                + [GLOVES] * bool(self.treatment) + [*remind] * (not self.treatment) + [DETAILS])
+
+    def _room(self, today: date, remind: tuple[str, ...]) -> int:
+        """Room for the answer itself in a reply without a spray, with these reminders after it."""
+        return MAX_SPOKEN - len(" ".join([self._record(today), *self._reminders(remind=remind)])) - 1
+
+    def _voice(self, today: date, tip: str = "", short_day: bool = False, signs: bool = True, disease: bool = True,
+               remind: tuple[str, ...] = ()) -> str:
         if self.whole:
             speak = " ".join(x for x in (self.warning, self.speak) if x)
             body = f"{speak} {DETAILS}"
             return speak if self.off_topic or len(body) > MAX_SPOKEN else body
-        reminders = ([CHECK_SIGNS] * bool(self.treatment and self.from_photo and signs) + [tip] * bool(self.treatment and tip)
-                     + [GLOVES] * bool(self.treatment) + [OFFICE_SPOKEN] * bool(self.other and not self.treatment) + [DETAILS])
-        record = "" if self.treatment or not self.other or self.other in self.speak else self._probably()
-        if self.sprayed and self.sprayed.medicine_bn and not self.treatment:
-            record = " ".join(x for x in (record, f"খাতায় আছে, {bengali_day(self.sprayed.day, today)}: {self.sprayed.medicine_bn}।") if x)
-        record = " ".join(x for x in (self.warning, record) if x)
+        reminders, record = self._reminders(tip, signs, remind), self._record(today)
         room = MAX_SPOKEN - len(" ".join([record, *reminders])) - 1
         said, day = shorten(self.speak, room), bengali_day(self.when, today)
         if self.treatment:
@@ -297,21 +317,38 @@ def fallback(today: date) -> Answer:
 
 
 def off_topic(today: date) -> Answer:
-    return Answer(guardrails.REDIRECT, guardrails.REDIRECT_STEP, today, off_topic=True, whole=True,
-                  speak=f"{guardrails.REDIRECT} {guardrails.REDIRECT_STEP}।")
+    return ask_plot(today, "other")
 
 
-ASK_PLOT_STEP = "কোন জমিতে কী সমস্যা হচ্ছে, বলুন"
-_ASK_PLOT = {"greeting": "নমস্কার! কোন জমিতে কী সমস্যা হচ্ছে, বলুন।",
-             "name": "আমি চাষির খাতা, আপনার চাষের খাতা। কোন জমিতে কী সমস্যা হচ্ছে, বলুন।",
-             "other": "কোন জমিতে কী সমস্যা হচ্ছে, বলুন। পাতায় বা গাছে কী দেখছেন, সেটাও বলুন।"}
+ASK_PLOT_STEP = guardrails.REDIRECT_STEP
+_ASK_PLOT = {"greeting": f"নমস্কার! {ASK_PLOT_STEP}।",
+             "name": f"আমি চাষির খাতা, আপনার চাষের সঙ্গী। {ASK_PLOT_STEP}।",
+             "other": f"{guardrails.REDIRECT} {ASK_PLOT_STEP}।",
+             "question": f"{ASK_PLOT_STEP}। পাতায় বা গাছে কী দেখছেন, সেটাও বলুন।"}
+SOIL_TEST = "মাটি পরীক্ষা করে মাত্রা ঠিক করুন।"  # with every answer about fertiliser: the app never gives its amount
+SCHEME_CHECK = "নিয়ম বদলাতে পারে, আবেদনের আগে কৃষি দপ্তরে মিলিয়ে নিন।"
+INTENTS = SCHEMA["properties"]["intent"]["enum"]
 
 
 def ask_plot(today: date, why: str = "other", keep: bool = False) -> Answer:
-    """A greeting or a message that says nothing wrong: ask what is wrong on which plot. No diagnosis, card or dose.
-    Unless keep (a question about the farm), nothing of it is saved, like an off-topic message."""
+    """One short friendly line, then: what is happening in your field? No diagnosis, card or dose. Unless keep (a question
+    about the farm), nothing of it is saved, like any message that is not about the farm."""
     said = _ASK_PLOT[why]
-    return Answer(said, ASK_PLOT_STEP, today, off_topic=not keep, whole=True, speak=said)
+    return Answer(said, ASK_PLOT_STEP, today, off_topic=not keep, whole=True, speak=said,
+                  intent="greeting" if why in ("greeting", "name") else "")
+
+
+def route(intent: object, words: str) -> str:
+    """Gemini's intent, with code's last word: a symptom named now is always a crop problem, words about the farm are
+    never turned away as small talk, and a bare greeting is a greeting. Without an intent, code's own reading."""
+    kind = guardrails.kind(words)
+    if kind == "problem":
+        return "crop_problem"
+    if kind == "chat" and guardrails.is_greeting(words):
+        return "greeting"
+    if intent not in INTENTS:
+        return "farm_question"
+    return "farm_question" if intent in ("greeting", "other") and kind != "chat" else str(intent)
 
 
 def default_step(today: date) -> str:
@@ -466,15 +503,26 @@ those who want more.
 - Do not greet the farmer or use their name; the app does that.
 - Memory is background only. Never diagnose from memory alone: a diagnosis_id needs signs in the farmer's message now.
 
-topic: farming for anything about their plots, crops, animals, weather, money, tools or pesticide safety, and for greetings,
-thanks, short replies and facts about themselves. other only when the message clearly has nothing to do with any of these.
-abusive only when it is nothing but abuse. When unsure, farming.
+intent: crop_problem when they describe something wrong they see now on a crop, plant, animal or plot. weather when they
+mainly ask about rain, wind or the forecast. market when they mainly ask about crop prices or selling. scheme for
+government schemes, subsidies, loans or crop insurance, such as PM-KISAN, PMFBY or Krishak Bandhu. greeting for only a
+hello or how are you, or asking who you are. other only when the message clearly has nothing to do with farming.
+farm_question for everything else about farming: sowing time, seed varieties, irrigation, soil, fertiliser, storage,
+animals, tools, money, pesticide safety, news about their plots, facts about themselves, thanks and short replies. When
+unsure, farm_question. The app answers weather, market, greeting and other itself.
 
-speak: the short version of the same answer, at most 2 short sentences and 80 characters in all. First what you think is
-wrong or how the crop is doing, then the same one next step and its day. The app adds the safety reminder.
+farm_question and scheme: answer the question itself, simply and correctly, in two to four short sentences. Use what
+memory says about their plots, crops and history when it helps, and say so (for example, for your riverside paddy). For
+fertiliser give only general guidance on the kind and the timing, never an amount: the app adds a line about soil testing.
+For schemes say only what you are sure of: the app tells them to check the current rules at the agriculture office.
+
+speak: the short version of the same answer, at most 2 short sentences and 80 characters in all. First the answer (what
+you think is wrong, how the crop is doing, or the answer to their question), then the same one next step and its day.
+The app adds the safety reminder.
 With a diagnosis_id, name the disease in speak by its Bengali name below and say when to spray.
 
-Chemicals: never write a chemical name, dose or amount of anything, fertiliser included. To advise a spray, set
+Chemicals: never write a pesticide or fungicide product, a chemical name, a dose or an amount of anything, fertiliser
+included. Naming urea or another fertiliser, never its amount, is allowed. To advise a spray, set
 diagnosis_id to a matching option below; the app adds its product, dose and safety. Otherwise use "unknown".
 confidence: high only when the signs the farmer gave clearly fit that one disease or problem. medium when they fit but another
 cause is possible: the app then asks the farmer to check the signs before any spray. low otherwise, and always with
@@ -685,7 +733,8 @@ def check(raw: dict, today: date, memory_ok: bool = True, only: str | None = Non
     answer = Answer(advice, step, when, treatment, changed, str(raw.get("old_fact") or "").strip(), plot,
                     heard, speak, sprayed=_spray_record(str(raw.get("spray_fact") or ""), memory, today),
                     last_spray=last_spray, harvest=harvest, diagnosis=chosen if chosen in TREATMENTS else "",
-                    confidence=confidence, confirm=confirm, other=other, other_en=other_en)
+                    confidence=confidence, confirm=confirm, other=other, other_en=other_en,
+                    remind=(OFFICE_SPOKEN,) if other and not treatment else ())
     if treatment:
         try:
             _check_timing(treatment, last_spray, harvest, today)
@@ -817,8 +866,8 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
     reported = bool(only or note) or kind == "problem"  # a photo or signs being confirmed count as signs reported now
     if not reported:
         system += ("\nApp note: the farmer's message now names no sign of disease or damage. Use memory only as background "
-                   "and never diagnose from it: diagnosis_id unknown, confidence low, and no spray. If they need help with "
-                   "a crop, ask what is wrong on which plot.")
+                   "and never diagnose from it: diagnosis_id unknown, confidence low, and no spray. Answer what they ask; if "
+                   "they seem to have a crop problem, ask what they see on which plot.")
     if not memory_ok:
         system += "\nMemory could not be read just now. Say so briefly and use diagnosis_id unknown."
     if note:
@@ -828,10 +877,14 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
         user = guardrails.farmer_words(words) + (f"\n\n[App check: the last draft was refused: {problem}. Fix that.]" if problem else "")
         try:
             raw = guardrails.fill_next_step(await _gemini(model, thinking, seconds, system, user, SCHEMA), today)
-            if not note and isinstance(raw, dict) and guardrails.is_off_topic(raw.get("topic"), words):
-                log.info("off-topic message, polite redirect")
-                return off_topic(today)
-            answer = settle(check(raw, today, memory_ok, only, memory, words, reported), words, today)
+            intent = "crop_problem" if note else route(raw.get("intent") if isinstance(raw, dict) else None, words)
+            if intent in ("weather", "market"):
+                log.info("routed to %s", intent)
+                return Answer("", "", today, intent=intent)  # the bot answers it from the forecast or the price list
+            if intent in ("greeting", "other"):
+                log.info("routed to %s", intent)
+                return ask_plot(today, "name" if guardrails.asks_name(words) else intent)
+            answer = settle(replace(check(raw, today, memory_ok, only, memory, words, reported), intent=intent), words, today)
             if answer.other and not answer.treatment:
                 log.info("out-of-list problem: %s", answer.other_en)
                 log_unknown(answer.other_en)
@@ -839,7 +892,7 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
         except NoSymptom as e:
             if kind == "chat":  # nothing about the farm, yet a diagnosis: memory took over, so no second try
                 log.info("%s diagnosed from memory alone on an unrelated message", model)
-                return ask_plot(today)
+                return ask_plot(today, "greeting" if guardrails.is_greeting(words) else "other")
             problem, offline, no_symptom = str(e), False, True
             log.warning("%s answer refused: %s", model, problem)
         except BadTiming as e:
@@ -853,7 +906,7 @@ async def advise(memory: str, words: str, today: date, memory_ok: bool = True, n
             log.warning("%s failed: %s", model, e)
     if offline:
         raise GeminiOffline("no model could be reached")
-    return ask_plot(today, keep=True) if no_symptom else fallback(today)
+    return ask_plot(today, "question", keep=True) if no_symptom else fallback(today)
 
 
 # How farmers name the diseases in agronomy.json. বাদামি দাগ alone is a sign, so it counts only with রোগ.
@@ -915,6 +968,11 @@ def settle(answer: Answer, words: str, today: date) -> Answer:
         asked = confirm_signs(answer.confirm, today)
         answer = replace(asked, changed=answer.changed, old_fact=answer.old_fact, plots_heard=answer.plots_heard,
                          sprayed=answer.sprayed, plot=answer.plot)
+    if not answer.treatment and not answer.whole:
+        lines = [SOIL_TEST] * guardrails.about_fertiliser(f"{words} {answer.advice}") + [SCHEME_CHECK] * (answer.intent == "scheme")
+        for line in lines:
+            answer.advice = answer.advice if line in answer.advice else f"{answer.advice.rstrip()} {line}"
+        answer.remind += (SOIL_TEST,) * (SOIL_TEST in lines)  # the scheme line is only read and in the details
     if guardrails.banned(words):
         log.info("the farmer named a banned pesticide")
         answer.advice = f"{BANNED_WARNING} {answer.advice}".strip()
